@@ -9,7 +9,10 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
+#include <functional>
 #include <span>
+#include <type_traits>
 #include <vector>
 #include <execution>
 #include <ranges>
@@ -251,6 +254,74 @@ namespace hyp
         );
     }
 
+    constexpr float kMaxCoverageScale = 4.0f;
+
+    template <typename T>
+    constexpr uint32_t coverageChannelCount()
+    {
+        if constexpr (std::is_arithmetic_v<T>)
+            return 1;
+        else if constexpr (requires { T::length(); })
+            return std::min(static_cast<uint32_t>(T::length()), 4u);
+        else
+            return 0;
+    }
+
+    template <typename V>
+    auto& coverageChannel(V& value, uint32_t channel)
+    {
+        if constexpr (std::is_arithmetic_v<V>)
+            return value;
+        else
+            return value[channel];
+    }
+
+    template <typename T>
+    float4 computeCoverage(const std::vector<T>& data, const float4& thresholds)
+    {
+        float4 coverage(0.0f);
+        for (uint32_t c = 0; c < coverageChannelCount<T>(); ++c)
+        {
+            if (thresholds[c] <= 0.0f)
+                continue;
+
+            size_t passCount = 0;
+            for (const T& pixel : data)
+                passCount += coverageChannel(pixel, c) >= thresholds[c] ? 1 : 0;
+            coverage[c] = static_cast<float>(passCount) / static_cast<float>(data.size());
+        }
+        return coverage;
+    }
+
+    template <typename T>
+    void scaleToCoverage(std::vector<T>& data, const float4& thresholds, const float4& targetCoverage)
+    {
+        std::vector<float> values(data.size());
+        for (uint32_t c = 0; c < coverageChannelCount<T>(); ++c)
+        {
+            if (thresholds[c] <= 0.0f)
+                continue;
+
+            const size_t passCount = static_cast<size_t>(std::llround(targetCoverage[c] * static_cast<float>(data.size())));
+            if (passCount == 0 || passCount >= data.size())
+                continue;
+
+            for (size_t i = 0; i < data.size(); ++i)
+                values[i] = coverageChannel(data[i], c);
+
+            std::nth_element(values.begin(), values.begin() + (passCount - 1), values.end(), std::greater<float>());
+            const float lastPassing = values[passCount - 1];
+            const float firstFailing = *std::max_element(values.begin() + passCount, values.end());
+            const float pivot = 0.5f * (lastPassing + firstFailing);
+            if (pivot <= 0.0f)
+                continue;
+
+            const float scale = std::min(thresholds[c] / pivot, kMaxCoverageScale);
+            for (T& pixel : data)
+                coverageChannel(pixel, c) = std::min(coverageChannel(pixel, c) * scale, 1.0f);
+        }
+    }
+
     template <typename PixelType, typename DecodeFunc, typename EncodeFunc>
     void generateMipmap(
         uint32_t srcWidth,
@@ -261,7 +332,8 @@ namespace hyp
         uint32_t mipCount,
         MipmapFilter filter,
         DecodeFunc&& decode,
-        EncodeFunc&& encode
+        EncodeFunc&& encode,
+        const float4& coverageThresholds = float4(0.0f)
     )
     {
         using DecodedType = std::invoke_result_t<DecodeFunc, PixelType>;
@@ -282,6 +354,14 @@ namespace hyp
         uint32_t curWidth = srcWidth;
         uint32_t curHeight = srcHeight;
         uint32_t curDepth = srcDepth;
+
+        const bool preserveCoverage = coverageThresholds != float4(0.0f);
+        float4 targetCoverage(0.0f);
+        if constexpr (coverageChannelCount<DecodedType>() > 0)
+        {
+            if (preserveCoverage)
+                targetCoverage = computeCoverage(curData, coverageThresholds);
+        }
 
         uint32_t mipWidth = srcWidth;
         uint32_t mipHeight = srcHeight;
@@ -319,6 +399,12 @@ namespace hyp
                     mipWidth, mipHeight, mipDepth,
                     filter
                 );
+            }
+
+            if constexpr (coverageChannelCount<DecodedType>() > 0)
+            {
+                if (preserveCoverage)
+                    scaleToCoverage(linearDst, coverageThresholds, targetCoverage);
             }
 
             for (size_t i = 0; i < mipSize; ++i)
@@ -932,7 +1018,8 @@ namespace hyp
         std::span<const uint8_t> src,
         std::span<uint8_t> dstMips,
         uint32_t mipCount,
-        MipmapFilter filter
+        MipmapFilter filter,
+        const float4& coverageThresholds = float4(0.0f)
     )
     {
         using Traits = PixelFormatTraits<F, isSRGB>;
@@ -946,7 +1033,8 @@ namespace hyp
             typedSrc, typedDst, mipCount,
             filter,
             Traits::getDecode(),
-            Traits::getEncode()
+            Traits::getEncode(),
+            coverageThresholds
         );
     }
 }

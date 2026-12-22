@@ -1,7 +1,10 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <future>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -18,11 +21,12 @@ namespace hyp
     };
 
     class Serializer;
+    class WorkerThreadPool;
 
     // 用于在资产里挂一块"按需加卸载"的大块二进制数据(顶点/索引数据、贴图像素等)。
     // 反序列化时只读回 offset/size(廉价,随结构化数据一起被整体加载),真正的字节要等
     // load() 被显式调用才会从磁盘读入;不需要时可以 unload() 释放。
-    class BulkData
+    class HYP_API BulkData
     {
         // Serializer: 遍历过程中逐实例调用 bindSource/acquireForSave
         // SerializeContext: 整棵树写完、文件真正落盘(或落盘失败)之后批量调用 commitSave/abortSave
@@ -37,7 +41,7 @@ namespace hyp
         };
 
         BulkData() = default;
-        ~BulkData() = default;
+        ~BulkData();
 
         BulkData(const BulkData& other);
         BulkData& operator=(const BulkData& other);
@@ -62,10 +66,18 @@ namespace hyp
         }
 
         // 同步加载:Unloaded -> Loading -> Loaded,按 mSource/mOffset/mSize 从磁盘读入 mData。
-        // size == 0 时直接变成 Loaded,不发生任何 I/O。已经在 Loading/Loaded 时是 no-op。
+        // size == 0 时直接变成 Loaded,不发生任何 I/O。若正在异步 Loading,会等待读盘完成并接管提交。
         // 非 const:是否在内存里是 BulkData 真实的资源状态(触发磁盘 I/O、占用/释放内存),
         // 不是无关痛痒的缓存细节,不应该伪装成 const 方法。
         void load();
+
+        // 异步加载:在工作线程池中读取磁盘字节(不阻塞调用线程)。
+        // 处于 Loading 或 Loaded 时为 no-op。
+        void loadAsync(WorkerThreadPool& threadPool);
+
+        // 轮询异步加载状态:若后台读取已就绪,提交数据并将状态转为 Loaded。
+        // 返回 true 表示数据已处于 Loaded 状态(含此前已加载完成的情况)。
+        bool pollAsync();
 
         // Loaded -> Unloaded,释放 mData。带着未保存的修改(dirty)时静默地什么都不做——
         // 磁盘上没有对应副本可以 reload,这是 unload() 平常就会走到的一条分支,不是错误,
@@ -82,6 +94,15 @@ namespace hyp
         std::vector<uint8_t> takeData() noexcept;
 
     private:
+        struct AsyncLoadState
+        {
+            std::atomic<bool> cancelled{ false };
+            std::atomic<bool> committed{ false };
+            std::shared_future<std::vector<uint8_t>> future;
+        };
+
+        static std::vector<uint8_t> readFromSource(const BulkDataSource& source, uint64_t offset, uint64_t size);
+
         // 仅供 Serializer 在反序列化(load)时调用,把来源信息灌进来
         void bindSource(BulkDataSource source, uint64_t offset, uint64_t size) noexcept;
 
@@ -104,5 +125,6 @@ namespace hyp
         std::atomic<State> mState{ State::Unloaded };
         std::vector<uint8_t> mData;
         bool mDirty = false;
+        std::shared_ptr<AsyncLoadState> mAsyncState;
     };
 }

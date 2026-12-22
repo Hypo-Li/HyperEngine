@@ -1,15 +1,25 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../../Framework/Component.h"
 
 #include <Core/Math/Vector.h>
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 namespace hyp
 {
+    enum class SkyTransformMode : uint8_t
+    {
+        Origin_At_Planet_Top,
+        Origin_At_Planet_Center,
+    };
+
+    template <> HYP_API Type* Reflection::createType<SkyTransformMode>();
+
     struct AtmosphereParameters
     {
         float3 groundAlbedo = float3(0.4f);
         float groundRadiusKm = 6360.0f;
+        float flattening = 0.0f;
         float atmosphereHeightKm = 60.0f;
         float multiScatteringFactor = 1.0f;
 
@@ -35,7 +45,9 @@ namespace hyp
         friend bool operator==(const AtmosphereParameters&, const AtmosphereParameters&) = default;
     };
 
-    class Atmosphere : public Component
+    template <> HYP_API Type* Reflection::createType<AtmosphereParameters>();
+
+    class HYP_API Atmosphere : public Component
     {
         REFLECT_CLASS(Atmosphere)
     public:
@@ -61,12 +73,22 @@ namespace hyp
             return mParameters;
         }
 
+        void setParameters(const AtmosphereParameters& parameters);
+
+        SkyTransformMode getTransformMode() const noexcept
+        {
+            return mTransformMode;
+        }
+
+        void setTransformMode(SkyTransformMode transformMode);
+
         void updateParameters();
 
     private:
         AtmosphereParameters mParameters;
+        SkyTransformMode mTransformMode = SkyTransformMode::Origin_At_Planet_Top;
         AtmosphereProxyHandle mProxyHandle;
     };
 
-    template <> Type* Reflection::createType<Atmosphere>();
+    template <> HYP_API Type* Reflection::createType<Atmosphere>();
 }

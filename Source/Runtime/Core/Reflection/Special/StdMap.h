@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../Special.h"
 
 namespace hyp
@@ -9,7 +10,7 @@ namespace hyp
         using type2 = T2;
     };
 
-    class StdMap : public Special
+    class HYP_TYPE_API StdMap : public Special
     {
     public:
         virtual Type* getKeyType() const = 0;
@@ -21,6 +22,13 @@ namespace hyp
         virtual std::vector<void*> getValuePtrs(void* instance) const = 0;
         virtual std::vector<const void*> getValuePtrs(const void* instance) const = 0;
         virtual void insertKeyValuePair(void* instance, const void* key, const void* value) const = 0;
+        virtual bool hasObjectReferences() const override
+        {
+            Type* keyType = getKeyType();
+            Type* valueType = getValueType();
+            return keyType->getKind() == Type::Kind::Class || keyType->hasObjectReferences() ||
+                valueType->getKind() == Type::Kind::Class || valueType->hasObjectReferences();
+        }
 
     protected:
         StdMap(HString name, size_t size) : Special(name, size, Case::StdMap) {}
@@ -29,7 +37,7 @@ namespace hyp
     template <typename T> requires is_instance_of_v<T, std::map>
     class TStdMap : public StdMap
     {
-        friend class Reflection;
+        friend struct TSpecialReflector<T>;
         using Key = container_traits_t1<T>;
         using Value = container_traits_t2<T>;
     public:
@@ -128,5 +136,11 @@ namespace hyp
         }
 
         TStdMap() : StdMap(getName(), sizeof(std::map<Key, Value>)) {}
+    };
+
+    template <typename T> requires is_instance_of_v<T, std::map>
+    struct TSpecialReflector<T>
+    {
+        static Type* create() { return new TStdMap<T>; }
     };
 }

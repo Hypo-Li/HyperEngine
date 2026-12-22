@@ -15,7 +15,7 @@
 #include <Core/Math/Box.h>
 #include <Core/Math/Vector.h>
 #include <Engine/Mesh/StaticMesh.h>
-#include <RenderBase/DistanceFieldBrickAtlas.h>
+#include <RenderBase/GpuResource/DistanceFieldBrickAtlas.h>
 
 using hyp::Boxf;
 using hyp::float3;
@@ -175,7 +175,7 @@ MeshSDFBakeResult bakeMeshDistanceFieldCore(StaticMesh* mesh, const MeshBVH& bvh
 {
     assert(mesh);
 
-    const Boxf& meshBounds = mesh->getOrUpdateBoundingBox(); // LOD0 的原始包围盒, 跟 bvh 用的是同一份几何
+    const Boxf& meshBounds = mesh->getOrUpdateBounds().getBox(); // LOD0 的原始包围盒, 跟 bvh 用的是同一份几何
 
     const float distanceFieldResolutionScale = mesh->getDistanceFieldResolutionScale();
     const float numVoxelsPerUnit = params.voxelDensity * distanceFieldResolutionScale;

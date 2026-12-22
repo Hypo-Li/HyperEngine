@@ -3,7 +3,7 @@
 #include "TextureUtility.h"
 
 #include <RenderBase/RenderFrontend.h>
-#include <RenderBase/TextureProxy.h>
+#include <RenderBase/Proxy/TextureProxy.h>
 
 #include <Core/Common/Compressor.h>
 #include <Core/Common/DerivedDataCache.h>
@@ -133,7 +133,7 @@ namespace hyp
 
         assert(mSourcePixelsHash != uint128_t{} && "有源像素就一定有哈希, 见 setSourcePixels()");
 
-        DerivedDataCache mipCache(Platform::getExecutableDir() / "Cache", "Textures");
+        DerivedDataCache mipCache(Platform::getExecutableDir() / "Caches", "Textures", true);
         std::optional<std::vector<uint8_t>> cached = mipCache.tryLoad(computeMipCacheKey());
 
         if (cached)
@@ -206,19 +206,6 @@ namespace hyp
         }
     }
 
-    std::vector<uint8_t> Texture::copySourcePixels()
-    {
-        bool wasLoaded = mSourcePixels.isLoaded();
-        if (!wasLoaded)
-            mSourcePixels.load();
-
-        std::vector<uint8_t> pixels = Compressor::decompress(mSourcePixels.getData());
-
-        if (!wasLoaded)
-            mSourcePixels.unload();
-
-        return pixels;
-    }
 
     void Texture::bakeMips()
     {
@@ -246,7 +233,7 @@ namespace hyp
             // 都要重新烘焙, 这里写回一份供下次 computeMipCacheKey() 命中, 不然每次都要重新压缩
             if (!mMips.empty())
             {
-                DerivedDataCache mipCache(Platform::getExecutableDir() / "Cache", "Textures");
+                DerivedDataCache mipCache(Platform::getExecutableDir() / "Caches", "Textures", true);
                 mipCache.save(computeMipCacheKey(), packMips());
             }
         }
@@ -263,6 +250,11 @@ namespace hyp
         Hash::combine(key, mCompressionPreset);
         Hash::combine(key, mCompressionFormatFamily);
         Hash::combine(key, mFlipGreenChannel);
+        if (mAlphaCoverageThresholds != float4(0.0f))
+        {
+            for (int i = 0; i < 4; ++i)
+                Hash::combine(key, mAlphaCoverageThresholds[i]);
+        }
         Hash::combine(key, mDescription.width);
         Hash::combine(key, mDescription.height);
         Hash::combine(key, mDescription.depth);
@@ -376,6 +368,15 @@ namespace hyp
         invalidateDerivedData(false);
     }
 
+    void Texture::setAlphaCoverageThresholds(const float4& thresholds) noexcept
+    {
+        const float4 clamped = glm::clamp(thresholds, float4(0.0f), float4(1.0f));
+        if (mAlphaCoverageThresholds == clamped)
+            return;
+        mAlphaCoverageThresholds = clamped;
+        invalidateDerivedData(false);
+    }
+
     rhi::TextureFormat Texture::getRHITextureFormat() const noexcept
     {
         return convertToRHITextureFormat(mDescription.format, mCompressionPreset, mCompressionFormatFamily, mIsSRGB);
@@ -457,7 +458,12 @@ namespace hyp
 
     void Texture::setSampleState(const SampleState& sampleState) noexcept
     {
+        if (mSampleState == sampleState)
+            return;
+
         mSampleState = sampleState;
+        for (ITextureListener* listener : mListeners)
+            listener->onTextureChanged();
     }
 
     TextureProxyHandle Texture::getOrCreateTextureProxy()
@@ -581,9 +587,10 @@ namespace hyp
         c->addProperty("Compression Preset", &Texture::mCompressionPreset);
         c->addProperty("Compression Format Family", &Texture::mCompressionFormatFamily);
         c->addProperty("Flip Green Channel", &Texture::mFlipGreenChannel);
+        c->addProperty("Alpha Coverage Thresholds", &Texture::mAlphaCoverageThresholds);
         c->addProperty("Sample State", &Texture::mSampleState);
-        c->addProperty("Source Pixels", &Texture::mSourcePixels, CopyPolicy::Shallow, PropertyFlags::Editor_Only);
-        c->addProperty("Source Pixels Hash", &Texture::mSourcePixelsHash, CopyPolicy::Shallow, PropertyFlags::Editor_Only);
+        c->addProperty("Source Pixels", &Texture::mSourcePixels, CopyPolicy::Shallow, PropertyFlags::Edit_Only);
+        c->addProperty("Source Pixels Hash", &Texture::mSourcePixelsHash, CopyPolicy::Shallow, PropertyFlags::Edit_Only);
         c->addProperty("Mips", &Texture::mMips, CopyPolicy::Shallow, PropertyFlags::Cook_Only);
         return c;
     }

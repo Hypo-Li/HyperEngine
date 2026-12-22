@@ -13,7 +13,7 @@
 DepthTexture2D SceneDepthImage;
 
 [[vk::binding(1, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(2, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -23,6 +23,8 @@ Texture2D<float4> GbufferCImage;
 
 [[vk::binding(13, 2)]]
 Texture2D<float4> GbufferDImage;
+[[vk::binding(16, 2)]]
+Texture2D<uint> GbufferEImage;
 
 [[vk::binding(14, 2)]]
 Texture2D<float4> ScreenProbeRadianceWithBorder;
@@ -30,6 +32,10 @@ Texture2D<float4> ScreenProbeRadianceWithBorder;
 [[vk::binding(7, 2)]]
 [format("r11f_g11f_b10f")]
 RWTexture2D<float4> RoughSpecularIndirect;
+
+[[vk::binding(17, 2)]]
+[format("r11f_g11f_b10f")]
+RWTexture2D<float4> SheenIndirect;
 
 [[vk::binding(3, 2)]]
 Texture2D<float> ScreenProbeSceneDepth;
@@ -196,6 +202,40 @@ float3 integrateRoughSpecular(in ShadingParams sp, float3 diffuseIndirect, Scree
     return lerp(roughSpecular, diffuseIndirect, diffuseLerp);
 }
 
+// 按 Charlie 的 D(H)*NoH 采样，直接积分探针入射辐亮度。
+float3 integrateSheen(in ShadingParams sp, ScreenProbeUpsampleWeights probeSample, float4 weights, bool lightingIsValid)
+{
+    if (!lightingIsValid || sp.shadingModel != ShadingModel::Sheen || !any(sp.sheenColor > 0.0))
+        return float3(0.0);
+    const uint sampleCount = 32;
+    float alpha = pow2(max(sp.sheenRoughness, 0.045));
+    float NoV = saturate(dot(sp.normalWS, sp.viewDirWS));
+    float3x3 basis = getTangentBasis(sp.normalWS);
+    float3 sum = float3(0.0);
+    float weightSum = 0.0;
+    for (uint i = 0; i < sampleCount; ++i)
+    {
+        float2 e = hammersley16(i, sampleCount, uint2(0, 0));
+        float phi = 2.0 * PI * e.x;
+        float sinTheta = pow(max(e.y, 1e-6), alpha / (2.0 * alpha + 1.0));
+        float NoH = sqrt(max(1.0 - sinTheta * sinTheta, 0.0));
+        float3 H = mul(float3(cos(phi) * sinTheta, sin(phi) * sinTheta, NoH), basis);
+        float VoH = dot(sp.viewDirWS, H);
+        float3 L = 2.0 * VoH * H - sp.viewDirWS;
+        float NoL = saturate(dot(sp.normalWS, L));
+        if (NoL > 0.0 && VoH > 0.0 && NoH > 1e-5)
+        {
+            float V = 1.0 / max(4.0 * (NoL + NoV - NoL * NoV), 0.00001532);
+            float sampleWeight = V * NoL * 4.0 * VoH / NoH;
+            sum += interpolateRadianceFromProbes(L, probeSample, weights) * sampleWeight;
+            weightSum += sampleWeight;
+        }
+    }
+    // 极低粗糙度时全部有限样本可能落在表面下方，用反射方向取样避免出现全黑。
+    return weightSum > 0.0 ? sum / weightSum
+        : interpolateRadianceFromProbes(reflect(-sp.viewDirWS, sp.normalWS), probeSample, weights);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void ComputeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
@@ -214,20 +254,22 @@ void ComputeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     {
         DiffuseIndirect[pixel] = float4(0.0, 0.0, 0.0, 1.0);
         RoughSpecularIndirect[pixel] = float4(0.0, 0.0, 0.0, 1.0);
+        SheenIndirect[pixel] = float4(0.0);
         LightingValid[pixel] = 0.0;
         return;
     }
 
-    uint2 gbufferA = GbufferAImage[screenCoord];
+    float4 gbufferA = GbufferAImage[screenCoord];
     float4 gbufferB = GbufferBImage[screenCoord];
     float4 gbufferC = GbufferCImage[screenCoord];
     float4 gbufferD = GbufferDImage[screenCoord];
+    uint gbufferE = GbufferEImage[screenCoord];
 
     float sceneDepth = screenProbeLinearDepth(deviceZ, uViewData);
     float2 screenUV = (float2(screenCoord) + 0.5) * uViewData.resolution.zw;
     float3 viewPosition = screenProbeViewPositionAtDepth(screenUV, sceneDepth, uViewData);
     float3 viewDirWS = mul(uViewData.worldToViewRot, normalize(-viewPosition));
-    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, viewDirWS);
+    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, gbufferE, viewDirWS);
 
     // UE 探针权重挑选和辐照度采样全程用清漆顶层法线(Material.WorldNormal), 只有粗糙镜面循环
     // 内部单独换成底层法线(LumenScreenProbeGather.usf:1524 在这之后才重新赋值)——非清漆像素
@@ -319,5 +361,6 @@ void ComputeMain(uint3 dispatchThreadId : SV_DispatchThreadID)
     float e = getRadiosityProbeTexelCenter(BlueNoiseVec2Texture, screenProbeFrameIndex() % 8u, screenCoord).x;
     DiffuseIndirect[pixel] = float4(quantizeFloatColor(diffuseIndirect, kR11G11B10QuantizationError, e), 1.0);
     RoughSpecularIndirect[pixel] = float4(quantizeFloatColor(roughSpecularIndirect, kR11G11B10QuantizationError, e), 1.0);
+    SheenIndirect[pixel] = float4(integrateSheen(sp, probeSample, weights, lightingIsValid), 1.0);
     LightingValid[pixel] = lightingIsValid ? 1.0 : 0.0;
 }

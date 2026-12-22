@@ -6,6 +6,7 @@
 #include "Features.h"
 #include "Fence.h"
 #include "Pipeline.h"
+#include "QueryPool.h"
 #include "Sampler.h"
 #include "ShaderModule.h"
 #include "Swapchain.h"
@@ -65,8 +66,8 @@ namespace hyp::wgpu
         wgpuRequirements.textureFormatsTier2 = rhi::FeaturePolicy::Required;
         // float32-filterable: 让 r32float、rg32float、rgba32float 纹理可以做 filtering 采样
         wgpuRequirements.float32Filterable = rhi::FeaturePolicy::Required;
-        // primitive-index: 片元着色器可读 @builtin(primitive_index), VisBuffer 写三角形序号用
-        wgpuRequirements.primitiveIndex = rhi::FeaturePolicy::Required;
+        // texture-compression-bc-sliced-3d: 允许 3D 纹理使用 BC 压缩格式
+        wgpuRequirements.textureCompressionBCSliced3D = rhi::FeaturePolicy::Optional;
         mWgpuFeatures = resolveWgpuFeatures(supportedWgpuFeatures, wgpuRequirements);
 
         std::vector<WGPUFeatureName> requiredFeatures = buildRequiredFeatureList(mFeatures, mWgpuFeatures);
@@ -77,14 +78,14 @@ namespace hyp::wgpu
         static constexpr uint64_t kRequiredMaxBufferSize = 2ull * 1024ull * 1024ull * 1024ull;
         if (supportedLimits.maxBufferSize < kRequiredMaxBufferSize)
         {
-            LOG_WARN("WebGPU supported max buffer size is less than required size");
+            LOG_WARN("WebGPU supported max buffer size {} is less than required size {}", supportedLimits.maxBufferSize, kRequiredMaxBufferSize);
         }
         requiredLimits.maxBufferSize = std::min(supportedLimits.maxBufferSize, kRequiredMaxBufferSize);
 
         static constexpr uint64_t kRequiredMaxStorageBufferBindingSize = 2ull * 1024ull * 1024ull * 1024ull;
         if (supportedLimits.maxStorageBufferBindingSize < kRequiredMaxStorageBufferBindingSize)
         {
-            LOG_WARN("WebGPU supported max storage buffer binding size is less than required size");
+            LOG_WARN("WebGPU supported max storage buffer binding size {} is less than required size {}", supportedLimits.maxStorageBufferBindingSize, kRequiredMaxStorageBufferBindingSize);
         }
         requiredLimits.maxStorageBufferBindingSize = std::min(
             supportedLimits.maxStorageBufferBindingSize,
@@ -95,7 +96,7 @@ namespace hyp::wgpu
         static constexpr uint32_t kRequiredMaxColorAttachmentBytesPerSample = 64;
         if (supportedLimits.maxColorAttachmentBytesPerSample < kRequiredMaxColorAttachmentBytesPerSample)
         {
-            LOG_WARN("WebGPU supported max color attachment bytes per sample is less than required size");
+            LOG_WARN("WebGPU supported max color attachment bytes per sample {} is less than required size {}", supportedLimits.maxColorAttachmentBytesPerSample, kRequiredMaxColorAttachmentBytesPerSample);
         }
         requiredLimits.maxColorAttachmentBytesPerSample = std::min(
             supportedLimits.maxColorAttachmentBytesPerSample,
@@ -106,11 +107,32 @@ namespace hyp::wgpu
         static constexpr uint32_t kRequiredMaxTextureDimension2D = 16384;
         if (supportedLimits.maxTextureDimension2D < kRequiredMaxTextureDimension2D)
         {
-            LOG_WARN("WebGPU supported max texture dimension 2D is less than required size");
+            LOG_WARN("WebGPU supported max texture dimension 2D {} is less than required size {}", supportedLimits.maxTextureDimension2D, kRequiredMaxTextureDimension2D);
         }
         requiredLimits.maxTextureDimension2D = std::min(
             supportedLimits.maxTextureDimension2D,
             kRequiredMaxTextureDimension2D
+        );
+
+        // maxStorageTexturesPerShaderStage: 单个 shader 阶段可绑定的 storage texture 数量上限, 规范默认值为 4
+        static constexpr uint32_t kRequiredMaxStorageTexturesPerShaderStage = 8;
+        if (supportedLimits.maxStorageTexturesPerShaderStage < kRequiredMaxStorageTexturesPerShaderStage)
+        {
+            LOG_WARN("WebGPU supported max storage textures per shader stage {} is less than required size {}", supportedLimits.maxStorageTexturesPerShaderStage, kRequiredMaxStorageTexturesPerShaderStage);
+        }
+        requiredLimits.maxStorageTexturesPerShaderStage = std::min(
+            supportedLimits.maxStorageTexturesPerShaderStage,
+            kRequiredMaxStorageTexturesPerShaderStage
+        );
+
+        static constexpr uint32_t kRequiredMaxStorageBuffersPerShaderStage = 16;
+        if (supportedLimits.maxStorageBuffersPerShaderStage < kRequiredMaxStorageBuffersPerShaderStage)
+        {
+            LOG_WARN("WebGPU supported max storage buffers per shader stage {} is less than required size {}", supportedLimits.maxStorageBuffersPerShaderStage, kRequiredMaxStorageBuffersPerShaderStage);
+        }
+        requiredLimits.maxStorageBuffersPerShaderStage = std::min(
+            supportedLimits.maxStorageBuffersPerShaderStage,
+            kRequiredMaxStorageBuffersPerShaderStage
         );
 
         WGPUDawnCacheDeviceDescriptor cacheDesc = createDawnCacheDeviceDescriptor();
@@ -123,8 +145,7 @@ namespace hyp::wgpu
         deviceDesc.requiredLimits = &requiredLimits;
         deviceDesc.defaultQueue.nextInChain = nullptr;
         deviceDesc.defaultQueue.label = WGPUStringView("default", WGPU_STRLEN);
-        if (desc.enableValidation)
-            deviceDesc.uncapturedErrorCallbackInfo.callback = wgpuUncapturedErrorCallback;
+        deviceDesc.uncapturedErrorCallbackInfo.callback = wgpuUncapturedErrorCallback;
 
         mDevice = wgpuAdapterCreateDevice(adapter, &deviceDesc);
         if (!mDevice)
@@ -165,58 +186,73 @@ namespace hyp::wgpu
         }
     }
 
-    TRef<rhi::Buffer> Device::createBufferImpl(const rhi::BufferDesc& desc, rhi::MemoryType memoryType) const
+    TRefCountPtr<rhi::Buffer> Device::createBufferImpl(const rhi::BufferDesc& desc, rhi::MemoryType memoryType) const
     {
         return new Buffer(*this, desc, memoryType);
     }
 
-    TRef<rhi::Texture> Device::createTextureImpl(const rhi::TextureDesc& desc, rhi::MemoryType memoryType) const
+    TRefCountPtr<rhi::Texture> Device::createTextureImpl(const rhi::TextureDesc& desc, rhi::MemoryType memoryType) const
     {
         return new Texture(*this, desc, memoryType);
     }
 
-    TRef<rhi::Sampler> Device::createSamplerImpl(const rhi::SamplerDesc& desc) const
+    TRefCountPtr<rhi::Sampler> Device::createSamplerImpl(const rhi::SamplerDesc& desc) const
     {
         return new Sampler(*this, desc);
     }
 
-    TRef<rhi::BindGroupLayout> Device::createBindGroupLayout(std::span<const rhi::BindGroupLayoutEntry> entries) const
+    TRefCountPtr<rhi::BindGroupLayout> Device::createBindGroupLayout(std::span<const rhi::BindGroupLayoutEntry> entries) const
     {
         return new BindGroupLayout(*this, entries);
     }
 
-    TRef<rhi::BindGroup> Device::createBindGroup(const rhi::BindGroupLayout& layout) const
+    TRefCountPtr<rhi::BindGroup> Device::createBindGroup(const rhi::BindGroupLayout& layout) const
     {
         auto* wgpuLayout = static_cast<const BindGroupLayout*>(&layout);
         return new BindGroup(*this, *wgpuLayout);
     }
 
-    TRef<rhi::ShaderModule> Device::createShaderModule(rhi::ShaderStage stage, std::vector<uint8_t>&& code, rhi::ShaderCodeFormat codeFormat) const
+    TRefCountPtr<rhi::ShaderModule> Device::createShaderModule(rhi::ShaderStage stage, std::vector<uint8_t>&& code, rhi::ShaderCodeFormat codeFormat) const
     {
         return new ShaderModule(*this, stage, std::move(code), codeFormat);
     }
 
-    TRef<rhi::PipelineLayout> Device::createPipelineLayout(const rhi::PipelineLayoutDesc& desc) const
+    TRefCountPtr<rhi::PipelineLayout> Device::createPipelineLayout(const rhi::PipelineLayoutDesc& desc) const
     {
         return new PipelineLayout(*this, desc);
     }
 
-    TRef<rhi::Pipeline> Device::createGraphicsPipeline(const rhi::GraphicsPipelineDesc& desc) const
+    TRefCountPtr<rhi::Pipeline> Device::createGraphicsPipeline(const rhi::GraphicsPipelineDesc& desc) const
     {
         return new Pipeline(*this, desc);
     }
 
-    TRef<rhi::Pipeline> Device::createComputePipeline(const rhi::ComputePipelineDesc& desc) const
+    TRefCountPtr<rhi::Pipeline> Device::createComputePipeline(const rhi::ComputePipelineDesc& desc) const
     {
         return new Pipeline(*this, desc);
     }
 
-    TRef<rhi::Fence> Device::createFence() const
+    TRefCountPtr<rhi::Fence> Device::createFence() const
     {
         return new Fence(*this);
     }
 
-    TRef<rhi::CommandList> Device::createCommandList(rhi::QueueType queueType) const
+    TRefCountPtr<rhi::QueryPool> Device::createQueryPool(const rhi::QueryPoolDesc& desc) const
+    {
+        return new QueryPool(*this, desc);
+    }
+
+    rhi::TimestampInfo Device::getTimestampInfo() const
+    {
+        return rhi::TimestampInfo{ 1.0, 64 };
+    }
+
+    bool Device::calibrateTimestamps(uint64_t& /*outGpuTicks*/, double& /*outCpuSeconds*/) const
+    {
+        return false;
+    }
+
+    TRefCountPtr<rhi::CommandList> Device::createCommandList(rhi::QueueType queueType) const
     {
         return new CommandList(*this, queueType);
     }
@@ -239,6 +275,11 @@ namespace hyp::wgpu
             if (status == WGPUWaitStatus_Error)
                 break;
         }
+    }
+
+    rhi::DeviceMemoryStats Device::getMemoryStats() const
+    {
+        return {};
     }
 
     void Device::submit(

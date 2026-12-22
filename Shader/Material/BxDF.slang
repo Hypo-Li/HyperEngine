@@ -157,7 +157,7 @@ void initBxDFContext(in ShadingParams sp, float3 L, out BxDFContext ctx)
     }
 }
 
-float3 evaluateLitBxDF(in ShadingParams sp, in BxDFContext ctx)
+float3 evaluateStandardBxDF(in ShadingParams sp, in BxDFContext ctx)
 {
     float a = sp.roughness * sp.roughness;
     float a2 = a * a;
@@ -180,7 +180,7 @@ float3 evaluateLitBxDF(in ShadingParams sp, in BxDFContext ctx)
 
 float3 evaluateClearCoatBxDF(in ShadingParams sp, in BxDFContext ctx)
 {
-    float3 baseLobe = evaluateLitBxDF(sp, ctx);
+    float3 baseLobe = evaluateStandardBxDF(sp, ctx);
 
     float clearCoatNoH = saturate(dot(sp.clearCoatNormalWS, ctx.H));
     float clearCoatNoL = saturate(dot(sp.clearCoatNormalWS, ctx.L));
@@ -198,50 +198,30 @@ float3 evaluateClearCoatBxDF(in ShadingParams sp, in BxDFContext ctx)
     return baseLobe * (transmission * transmission) + clearCoatLobe * clearCoatNoL;
 }
 
-float D_InvGGX(float a2, float NoH)
+// Charlie 分布和 Neubelt 可见性，与 DFG LUT B 通道的积分定义一致。
+float charlieSheen(float roughness, float NoV, float NoL, float NoH)
 {
-    float A = 4.0;
-    float d = (NoH - a2 * NoH) * NoH + a2;
-    return (1.0 + 4.0 * a2 * a2 / (d * d)) / (PI * (1.0 + A * a2));
+    float alpha = pow2(max(roughness, 0.045));
+    float invAlpha = 1.0 / alpha;
+    float sin2h = max(1.0 - NoH * NoH, 0.0078125);
+    float D = (2.0 + invAlpha) * pow(sin2h, 0.5 * invAlpha) / (2.0 * PI);
+    float V = 1.0 / max(4.0 * (NoL + NoV - NoL * NoV), 0.00001532);
+    return D * V;
 }
 
-float Vis_Cloth(float NoV, float NoL)
+float sheenBaseScale(float3 color, float directionalAlbedo)
 {
-    return 1.0 / (4.0 * (NoL + NoV - NoL * NoV));
+    return saturate(1.0 - max(max(color.r, color.g), color.b) * directionalAlbedo);
 }
 
-// UE BRDF.ush 的 F_Schlick(SpecularColor, VoH) 特化版本: F0 接近黑色时压掉掠射角那圈菲涅尔
-// 亮边, 因为反射率接近零的材质物理上不该有明显的菲涅尔回光
-float3 F_SchlickCloth(float VoH, float3 F0)
-{
-    float Fc = pow(max(1.0 - VoH, 0.0), 5.0);
-    return saturate(50.0 * F0.g) * Fc + (1.0 - Fc) * F0;
-}
-
-// UE legacy(Substrate 之前)的 Cloth 模型: clothAmount 是"光滑材质"和"起绒材质"两种高光形状
-// 之间的插值权重, 不是叠加在普通材质上的一层——spec1 是正常 GGX, spec2 是纤维起绒的
-// asperity scattering lobe, 最终镜面反射在两者之间 lerp
-float3 evaluateClothBxDF(in ShadingParams sp, in BxDFContext ctx)
-{
-    // UE ClothBxDF() 对 NoV 的专属偏移: Vis_Cloth 分母 NoL+NoV-NoL*NoV 在掠射角(NoV、NoL
-    // 同时趋近 0)下会精确到 0, 这里保证 NoV 恒正, 其他 lobe(evaluateLitBxDF 等)不需要这个
-    float clothNoV = saturate(abs(ctx.NoV) + 1e-5);
-
-    float a2 = pow2(sp.roughness * sp.roughness);
-    float3 spec1 = F_Schlick(ctx.VoH, sp.F0) * D_GGX(ctx.NoH, a2) * V_SmithGGXCorrelated(clothNoV, ctx.NoL, a2);
-    float3 spec2 = D_InvGGX(a2, ctx.NoH) * Vis_Cloth(clothNoV, ctx.NoL) * F_SchlickCloth(ctx.VoH, sp.fuzzColor);
-
-    float3 specular = lerp(spec1, spec2, sp.clothAmount);
-    return (sp.albedo / PI + specular) * ctx.NoL;
-}
-
-float3 evaluateBxDF(in ShadingParams sp, in BxDFContext ctx)
+float3 evaluateBxDF(in ShadingParams sp, in BxDFContext ctx, float sheenAlbedo)
 {
     if (sp.shadingModel == ShadingModel::Clear_Coat)
         return evaluateClearCoatBxDF(sp, ctx);
-    if (sp.shadingModel == ShadingModel::Cloth)
-        return evaluateClothBxDF(sp, ctx);
-    return evaluateLitBxDF(sp, ctx);
+    if (sp.shadingModel == ShadingModel::Sheen)
+        return evaluateStandardBxDF(sp, ctx) * sheenBaseScale(sp.sheenColor, sheenAlbedo)
+            + sp.sheenColor * charlieSheen(sp.sheenRoughness, ctx.NoV, ctx.NoL, ctx.NoH) * ctx.NoL;
+    return evaluateStandardBxDF(sp, ctx);
 }
 
 // 对应 UE EnvBRDF() 的 GF 项,只是编码方式不同(Filament 多重散射编码 vs UE 的 (A,B) scale-bias)
@@ -375,12 +355,6 @@ void evaluateIBL(
 )
 {
     float3 diffuseAlbedo = sp.albedo;
-    if (sp.shadingModel == ShadingModel::Cloth)
-    {
-        // UE legacy(SkyLightingDiffuseShared.ush 的 CLOTH 分支): fuzz 直接并入 diffuse 反照率,
-        // 没有单独的镜面反射 IBL 项——起绒 lobe 只在直接光照里存在
-        diffuseAlbedo += sp.fuzzColor * sp.clothAmount;
-    }
 
     float diffuseNoV = max(dot(sp.normalWS, sp.viewDirWS), 0.0);
     float2 diffuseDfg = dfgLut.SampleLevel(lutSampler, float2(diffuseNoV, sp.roughness), 0.0).rg;
@@ -401,6 +375,18 @@ void evaluateIBL(
     }
     Fr = evaluateIBLSpecular(sp.F0, sp.roughness, specularNormalWS,
         specularReflectDirWS, specularDfg, specularPrefilter, prefilterSampler);
+
+    if (sp.shadingModel == ShadingModel::Sheen)
+    {
+        float sheenAlbedo = dfgLut.SampleLevel(lutSampler, float2(diffuseNoV, sp.sheenRoughness), 0.0).b;
+        float scale = sheenBaseScale(sp.sheenColor, sheenAlbedo);
+        Fd *= scale;
+        Fr *= scale;
+        uint width, height, mipCount;
+        specularPrefilter.GetDimensions(0, width, height, mipCount);
+        float mip = sp.sheenRoughness * (2.0 - sp.sheenRoughness) * max(float(mipCount) - 1.0, 0.0);
+        Fr += sp.sheenColor * sheenAlbedo * specularPrefilter.SampleLevel(prefilterSampler, reflect(-sp.viewDirWS, sp.normalWS), mip).rgb;
+    }
 
     if (sp.shadingModel == ShadingModel::Clear_Coat)
     {

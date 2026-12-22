@@ -4,9 +4,13 @@
 #include <imgui.h>
 
 #include <any>
+#include <cstdint>
 #include <deque>
 #include <functional>
+#include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 
 namespace hyp::ed
 {
@@ -19,7 +23,12 @@ namespace hyp::ed
     class UndoStack
     {
     public:
-        void push(HString name, std::function<void()> undo, std::function<void()> redo);
+        void push(std::string_view name, std::function<void()> undo, std::function<void()> redo);
+
+        void push(const char* name, std::function<void()> undo, std::function<void()> redo)
+        {
+            push(std::string_view(name), std::move(undo), std::move(redo));
+        }
 
         void undo();
         void redo();
@@ -34,20 +43,47 @@ namespace hyp::ed
             return !mRedoStack.empty();
         }
 
-        HString peekUndoName() const noexcept;
-        HString peekRedoName() const noexcept;
+        std::string_view peekUndoName() const noexcept;
+        std::string_view peekRedoName() const noexcept;
 
         void clear() noexcept;
+
+        uint64_t getRevision() const noexcept
+        {
+            return mUndoStack.empty() ? mBaseRevision : mUndoStack.back().revision;
+        }
+
+        void markSaved() noexcept
+        {
+            mSavedRevision = getRevision();
+        }
+
+        bool isModified() const noexcept
+        {
+            return getRevision() != mSavedRevision;
+        }
 
         // 紧跟在 Drag/Slider/InputText 等控件调用之后调用(中间不能插入别的 item——内部
         // ImGui::GetItemID()/IsItemActivated()/IsItemDeactivatedAfterEdit() 查的都是"上一个
         // 绘制的 item"的状态)。beforeWidgetValue 必须是控件调用**之前**从 model 读出来的快照,
         // currentValue 是控件调用之后的值。
         //
-        // ImGui 自己保证了同一个控件的 ImGuiID 跨帧稳定, 借用它当 key 存"手势开始时的快照",
-        // 不需要调用方(TransformPanel 这类面板本身每帧都是新建的临时对象)自己维护跨帧状态。
+        // ImGui 自己保证了同一个控件的 ImGuiID 跨帧稳定, 借用它当 key 存"手势开始时的快照"
         template <typename T, typename Setter>
-        void trackGesture(HString name, const T& beforeWidgetValue, const T& currentValue, Setter setter)
+        void trackGesture(std::string_view name, const T& beforeWidgetValue, const T& currentValue, Setter setter)
+        {
+            trackGestureImpl([name] { return name; }, beforeWidgetValue, currentValue, std::move(setter));
+        }
+
+        template <typename T, typename Setter>
+        void trackGesture(const char* name, const T& beforeWidgetValue, const T& currentValue, Setter setter)
+        {
+            trackGestureImpl([name] { return std::string_view(name); }, beforeWidgetValue, currentValue, std::move(setter));
+        }
+
+    private:
+        template <typename NameFn, typename T, typename Setter>
+        void trackGestureImpl(NameFn makeName, const T& beforeWidgetValue, const T& currentValue, Setter setter)
         {
             ImGuiID id = ImGui::GetItemID();
             if (ImGui::IsItemActivated())
@@ -66,7 +102,7 @@ namespace hyp::ed
                     // 不产生空的 undo 记录
                     if (!(before == currentValue))
                     {
-                        push(name,
+                        push(makeName(),
                             [setter, before]() mutable { setter(before); },
                             [setter, currentValue]() mutable { setter(currentValue); });
                     }
@@ -74,12 +110,12 @@ namespace hyp::ed
             }
         }
 
-    private:
         struct Command
         {
-            HString name;
+            std::string name;
             std::function<void()> undo;
             std::function<void()> redo;
+            uint64_t revision;
         };
 
         static constexpr size_t kMaxDepth = 128;
@@ -89,5 +125,7 @@ namespace hyp::ed
         std::deque<Command> mUndoStack;
         std::deque<Command> mRedoStack;
         std::unordered_map<ImGuiID, std::any> mGestureSnapshots;
+        uint64_t mBaseRevision = 0;
+        uint64_t mSavedRevision = 0;
     };
 }

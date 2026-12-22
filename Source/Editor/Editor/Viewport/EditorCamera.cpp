@@ -6,8 +6,8 @@
 #include <RenderBase/RenderFrontend.h>
 #include <Renderer/RendererContext.h>
 #include <Renderer/SceneView.h>
-#include <Renderer/CameraProxy.h>
-#include <Renderer/SceneProxy.h>
+#include <Renderer/Proxy/CameraProxy.h>
+#include <Renderer/Proxy/SceneProxy.h>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -15,8 +15,26 @@
 
 namespace hyp::ed
 {
+    namespace
+    {
+        InterpCurveFloat makeDefaultExposureCompensationCurve()
+        {
+            InterpCurveFloat curve;
+            curve.addPoint(-10.0f, -2.0f);
+            curve.addPoint(-4.0f, -1.0f);
+            curve.addPoint(0.0f, 0.0f);
+            curve.addPoint(8.0f, -0.3f);
+            curve.addPoint(20.0f, -1.0f);
+            for (auto& point : curve.points)
+                point.interpMode = InterpCurveMode::Curve_Auto_Clamped;
+            curve.recalcTangents();
+            return curve;
+        }
+    }
+
     EditorCamera::EditorCamera()
     {
+        mPostProcessSettings.exposure.exposureCompensationCurve = makeDefaultExposureCompensationCurve();
         recomputeViewMatrix();
         recomputeProjectionMatrix();
     }
@@ -73,11 +91,13 @@ namespace hyp::ed
         float3 forward = mForward;
         float3 up = mUp;
         float fov = mFov, nearPlane = mNearPlane, farPlane = mFarPlane;
+        VisualizationMask visualizationMask = mVisualizationMask;
+        PostProcessSettings postProcessSettings = mPostProcessSettings;
 
         renderFrontend.enqueueLambda(
             [proxyHandle = mProxyHandle, sceneProxyHandle, outputRect,
             renderTargetProxyHandle, renderTargetName, renderTargetExtent,
-            eye, forward, up, fov, nearPlane, farPlane](FrameContext& context)
+            eye, forward, up, fov, nearPlane, farPlane, visualizationMask, postProcessSettings](FrameContext& context)
             {
                 auto& proxyManager = context.getProxyManager();
                 TextureProxy* renderTargetProxy = proxyManager.getProxy(renderTargetProxyHandle);
@@ -85,14 +105,14 @@ namespace hyp::ed
                 auto& rendererContext = Context::get().getRendererContext();
                 uint32_t viewId = rendererContext.getViewDataManager().acquireViewId();
                 SceneProxy* sceneProxy = proxyManager.getProxy(sceneProxyHandle);
-                proxyManager.createProxy(proxyHandle, *sceneProxy, CameraProxy::Desc{
+                CameraProxy* cameraProxy = proxyManager.createProxy(proxyHandle, *sceneProxy, CameraProxy::Desc{
                     .viewId = viewId,
                     .outputRect = outputRect,
                     .renderTarget = renderTargetProxy,
                     .renderTargetName = renderTargetName,
                     .renderTargetExtent = renderTargetExtent,
                     .outputRouting = OutputRouting::Direct_Write,
-                    .postProcessSettings = PostProcessSettings{},
+                    .postProcessSettings = postProcessSettings,
                     .eye = eye,
                     .forward = forward,
                     .up = up,
@@ -101,12 +121,45 @@ namespace hyp::ed
                     .fov = fov,
                     .orthoSize = 0.0f,
                     .nearPlane = nearPlane,
-                    .farPlane = farPlane
+                    .farPlane = farPlane,
+                    .minScreenRadius = 0.001f
                 });
+                cameraProxy->setVisualizationMask(visualizationMask);
             }
         );
 
         mAttached = true;
+    }
+
+    void EditorCamera::setVisualizationMask(const VisualizationMask& mask)
+    {
+        if (mVisualizationMask == mask)
+            return;
+
+        mVisualizationMask = mask;
+        if (!mAttached)
+            return;
+
+        Context::get().getRenderFrontend().enqueueLambda(
+            [proxyHandle = mProxyHandle, mask](FrameContext& context)
+            {
+                context.getProxyManager().getProxy(proxyHandle)->setVisualizationMask(mask);
+            }
+        );
+    }
+
+    void EditorCamera::setPostProcessSettings(const PostProcessSettings& settings)
+    {
+        mPostProcessSettings = settings;
+        if (!mAttached)
+            return;
+
+        Context::get().getRenderFrontend().enqueueLambda(
+            [proxyHandle = mProxyHandle, settings](FrameContext& context)
+            {
+                context.getProxyManager().getProxy(proxyHandle)->setPostProcessSettings(settings);
+            }
+        );
     }
 
     void EditorCamera::setRenderTarget(RenderTarget* renderTarget, uint2 capacityExtent)

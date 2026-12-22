@@ -1,28 +1,18 @@
 #include "Editor.h"
-#include "SceneView.h"
-#include "MainEditorTab.h"
+#include "SceneCapture.h"
+#include "MainEditor/SceneView.h"
+#include "MainEditor/MainEditorTab.h"
+#include "AssetEditorTab.h"
 
 #include <HypImGui/ImGuiFrontend.h>
 #include <HypImGui/ImGuiBackend.h>
 #include <HypImGui/ImGuiAssetCombo.h>
 #include <Engine/Context.h>
-#include <Engine/Component/Collider/BoxCollider.h>
-#include <Engine/Component/Collider/CapsuleCollider.h>
-#include <Engine/Component/Collider/ConvexHullCollider.h>
-#include <Engine/Component/Collider/CylinderCollider.h>
-#include <Engine/Component/Collider/MeshCollider.h>
-#include <Engine/Component/Light/PointLight.h>
-#include <Engine/Component/Collider/SphereCollider.h>
-#include <Engine/Component/Light/SpotLight.h>
-#include <Engine/Visualization/VisualizationEmitter.h>
-#include <RenderBase/ProxyManager.h>
+#include <RenderBase/Proxy/ProxyManager.h>
 #include <RenderBase/RenderFrontend.h>
-#include <RenderBase/TextureProxy.h>
-#include <Renderer/CameraProxy.h>
+#include <RenderBase/Proxy/TextureProxy.h>
+#include <Renderer/Proxy/CameraProxy.h>
 #include <Renderer/RendererContext.h>
-#include <Renderer/RenderPass/VisualizationPass.h>
-#include <RenderBase/RenderTagRegistry.h>
-#include "RenderPass/PickPass.h"
 
 #include <Core/Math/Math.h>
 #include <Core/Serialization/Serializer.h>
@@ -30,16 +20,31 @@
 #include <Core/Serialization/BinarySaver.h>
 #include <Core/Serialization/BinaryLoader.h>
 #include <Core/Asset/AssetManager.h>
+#include <Core/Common/LogSystem.h>
 #include <Core/Common/ModuleServiceRegistry.h>
 #include <FontUtility/FontUtility.h>
 #include <MeshUtility/MeshUtility.h>
 #include <ShaderCompiler/SlangShaderCompiler.h>
 #include <TextureUtility/TextureUtility.h>
+#include <Platform/Platform.h>
+#include "ScriptBuildService.h"
+#if HYP_WITH_PYTHON
+#include <PythonBinding/Host/PythonHost.h>
+#include "EntityBounds.h"
+#include <McpServer/McpServer.h>
+#include <nlohmann/json.hpp>
+#include <fstream>
+#include <iterator>
+#endif
 
 #include <imgui.h>
 
-#include <fstream>
+#include <array>
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
 #include <memory>
+#include <string_view>
 
 namespace hyp::ed
 {
@@ -60,89 +65,90 @@ namespace hyp::ed
     Editor::Editor() :
         mSlangdKeepAlive(std::make_unique<lang::DiagnosticsService>()),
         mEngine(Context::Environment::Editor),
-        mCurrentSceneAsset(resolveDefaultSceneAsset(mEngine)),
+#if HYP_WITH_PYTHON
+        mPythonHost(std::make_unique<py::PythonHost>(py::Context{
+            [this] { return mEngine.getScene(); },
+            [this]
+            {
+                Scene* scene = mEngine.getScene();
+                mSelection.syncScene(scene);
+                std::vector<Entity*> entities;
+                if (scene)
+                {
+                    for (Guid guid : mSelection.getSelectedEntityIds())
+                    {
+                        if (Entity* entity = scene->findEntity(guid))
+                            entities.push_back(entity);
+                    }
+                }
+                return entities;
+            },
+            [this]
+            {
+                mSelection.syncScene(mEngine.getScene());
+                return mSelection.getLastSelectedEntity();
+            },
+            [](Entity& entity, bool includeChildren)
+            {
+                return computeEntityBounds(entity, includeChildren);
+            }
+        })),
+        mMcpServer(createMcpServer()),
+#endif
+        mCurrentSceneAsset(&resolveDefaultSceneAsset(mEngine)),
         mTabManager(*this, mEngine, mSelection, mUndoStack, mThumbnailProvider),
-        mMenuBar(mTabManager),
-        mTabBar(mTabManager),
-        mGlobalShortcuts(mTabManager)
+        mGlobalShortcuts(ShortcutTable::Route::Global),
+        mMenuBar(mTabManager, mGlobalShortcuts),
+        mTabBar(mTabManager)
     {
-        mCurrentScene = mCurrentSceneAsset.getOrLoadRootObject<Scene>();
-        mCurrentSceneAsset.forceUnload();
-        mEngine.setScene(mCurrentScene.get());
+        bindGlobalShortcuts();
+
+        mCurrentScene = mCurrentSceneAsset->getOrLoadRootObject<Scene>();
+        mEngine.setScene(mCurrentScene);
+        mTabManager.getMainTab().setScene(mCurrentScene);
 
         auto& window = mEngine.get<Window>();
         auto& renderSystem = mEngine.get<RenderSystem>();
         auto& inputSystem = mEngine.get<InputSystem>();
         auto& renderBackend = renderSystem.getBackend();
 
-        // EditorPick render tag 只在这里注册一次——渲染线程此刻还没被唤醒过(RenderBackend
-        // 构造函数里起的线程在 mWakeUpSignal 上等着), registerTag() 内部是裸 unordered_map,
-        // 不是线程安全容器, 必须在渲染线程开始并发读这张表之前完成。Engine 侧(RenderBackend/
-        // RenderTagRegistry 自己)完全不知道 "EditorPick" 这个 tag 存在, 见 Document/
-        // GPU_Pick_System_Design.md。
-        {
-            std::filesystem::path editorPickShaderPath = mEngine.get<Config>().getShaderDir() / "Editor/EditorPick.slang";
-            std::ifstream editorPickShaderFile(editorPickShaderPath, std::ios::binary);
-            std::string editorPickShaderTemplate((std::istreambuf_iterator<char>(editorPickShaderFile)), std::istreambuf_iterator<char>());
-            renderBackend.getRenderTagRegistry().registerTag(
-                EditorRenderTags::Pick,
-                editorPickShaderPath.string(),
-                editorPickShaderTemplate,
-                RenderTagFlags::Geometry_Only
-            );
-        }
-
         ImGuiFrontend::init(window, renderBackend, inputSystem, mEngine.get<Config>().getResourceDir());
         rhi::TextureFormat surfaceFormat = renderBackend.getDevice().getSwapchain()->getSurfaceTextureFormat();
         ImGuiBackend::initRenderer(renderBackend, surfaceFormat);
 
-        // ImGui 的绘制(含视口拖拽这类输入检测)全程只是 CPU 计算, 不依赖这一帧的场景是否已经
-        // 渲染, 所以放在 onPreTick(先于 Scene::tick() 的 gather)里做, 让 EditorCamera 的相机
-        // setter 能在 gather 之前生效, 不再需要额外的"gather 时快照"机制。真正要求排在
-        // Scene::tick() 之后的, 只有 EditorPresent 这个 pass 的加入时机(RenderPipeline.cpp
-        // 里每个 view 的 PresentPass 永远是这个 view 自己那组 pass 里最后加进渲染图的一个)——
-        // 这一步单独放进 onPreRender, 用上面存好的 drawData 快照。
+        // 放在 onPreTick 让视口拖拽引起的相机改动赶在 Scene::tick() 的 gather 之前生效
         mEngine.setPreTickCallback(
             [this](float)
             {
                 mSelection.syncScene(mEngine.getScene());
+#if HYP_WITH_PYTHON
+                mMcpServer->update();
+                if (mSceneCapture && mSceneCapture->update())
+                    mSceneCapture.reset();
+#endif
+                if (getPlayState() == PlayState::Stopped)
+                    mCurrentSceneAsset->setDirty(mUndoStack.isModified()
+#if HYP_WITH_PYTHON
+                        || mPythonSceneModified
+#endif
+                    );
                 ImGuiFrontend::beginFrame();
+                mThumbnailProvider.update();
 
                 mGlobalShortcuts.update();
 
-                // 菜单栏和标签条画在同一行(共享同一对 BeginMainMenuBar/EndMainMenuBar)——
-                // 标签标题是纯文字, 不像 Toolbar 那样需要图标字体撑开的行高, 见
-                // MainEditorTab 的注释。
                 if (ImGui::BeginMainMenuBar())
                 {
                     mMenuBar.drawMenus();
-                    // 横向布局(菜单栏内部的布局类型)下 Separator() 画的是一条竖线, 不是
-                    // 通常那种横线——用它把菜单和标签条分隔开, 不需要另外手画。
+                    // 菜单栏内的 Separator() 画的是竖线
                     ImGui::Separator();
                     mTabBar.draw();
                     ImGui::EndMainMenuBar();
                 }
                 mTabManager.draw(ImGui::GetFrameHeight());
+                drawSceneSwitchPopup();
 
-                // 拖拽资产时的悬浮预览统一在这里画, 不依赖具体哪个拖拽源(AssetBrowser 的
-                // 格子、AssetCombo 的图标)这一帧是否还被画到——那些源头都传了
-                // ImGuiDragDropFlags_SourceNoPreviewTooltip 关掉了各自的内置预览, 原因是
-                // 一旦源头所在的 tab 不是当前激活的, 它就不会被画, ImGui 会把内置预览掉
-                // 退化成占位的 "..."(imgui.cpp 里 AcceptDragDropPayload 附近的注释建议的
-                // 正是这个写法)。图标直接用 payload.icon(拖拽发起那一刻源头自己已经解析好、
-                // 正在显示的那张)画, 不是这里另外按 rootClass 现查一次——以后不同资产类型
-                // 有各自的图标时, 各个源头解析图标的地方升级了, 这里不需要跟着改, 见
-                // AssetDragDropPayload 的注释。尺寸不借用 GetAssetComboRowHeight()(那个名字
-                // 说的是 combo 那一整行该多高, AssetCombo/AssetComboEd 内部只是恰好拿它的值
-                // 当图标尺寸用, 语义对不上), 这里独立算一份。
-                //
-                // 定位必须自己用 SetNextWindowPos() 顶掉 BeginTooltip() 的默认逻辑: ImGui
-                // 只有在 g.DragDropWithinSource/WithinTarget 为真(也就是这段代码还嵌在
-                // BeginDragDropSource()/BeginDragDropTarget() 内部)时才会用"贴着鼠标"这套
-                // 定位公式(imgui.cpp:12761-12785 的 TOOLTIP_DEFAULT_OFFSET_MOUSE), 我们
-                // 从一个独立位置调 BeginTooltip(), 这两个标记都是 false, ImGui 会当成普通
-                // hover 提示走另一套跟鼠标实时位置没有强绑定的定位算法, 看起来就是"悬浮框
-                // 离鼠标一直隔着一段距离"。这里手动复刻同一条公式, 不依赖那两个内部标记。
+                // 拖拽预览统一在这里画: 拖拽源所在的 tab 不是当前激活的就不会被画, 内置预览会退化成 "..."
                 if (const ImGuiPayload* payload = ImGui::GetDragDropPayload())
                 {
                     if (payload->IsDataType(kAssetDragDropType))
@@ -151,10 +157,9 @@ namespace hyp::ed
                         if (dropped.icon)
                         {
                             float iconSize = ImGui::GetFrameHeight() * 2.0f;
-                            // ImVec2 没有全局启用运算符重载(imconfig.h 里 IMGUI_DEFINE_MATH_OPERATORS
-                            // 被注释掉了), 手动按分量算, 不能直接写 mousePos + offset * scale。
                             float cursorScale = ImGui::GetStyle().MouseCursorScale;
                             ImVec2 mousePos = ImGui::GetIO().MousePos;
+                            // BeginTooltip() 在拖拽源/目标之外调用时不会贴着鼠标, 这里复刻 ImGui 贴鼠标的偏移公式
                             ImVec2 tooltipPos(mousePos.x + 16.0f * cursorScale, mousePos.y + 10.0f * cursorScale);
                             ImGui::SetNextWindowPos(tooltipPos);
                             ImGui::BeginTooltip();
@@ -164,109 +169,44 @@ namespace hyp::ed
                     }
                 }
 
+                if (Scene* scene = mEngine.getScene())
+                {
+                    if (!mSceneVisualization)
+                        mSceneVisualization = std::make_unique<SceneVisualization>(*scene);
+                    mSceneVisualization->setSelection(mSelection.getSelectedEntityIds());
+                    mSceneVisualization->update();
+                }
+
                 mPendingDrawData = ImGuiFrontend::endFrameAndSnapshot();
             }
         );
 
+        // EditorPresent 必须在每个 view 的 PresentPass 之后加入渲染图, 所以放在 onPreRender
         mEngine.setPreRenderCallback(
             [this]()
             {
-                // 必须在主线程采集成一份快照随命令传下去, 不能让渲染线程执行时现场去遍历
-                // mTabManager: 渲染线程可以落后若干帧, 会读到主线程刚构造、创建 proxy
-                // 的命令还排在队列更后面的新窗口, getProxy() 拿到空指针。
+#if HYP_WITH_PYTHON
+                if (mSceneCapture)
+                {
+                    const uint2 size = mEngine.get<Window>().getFramebufferSize();
+                    if (size.x == 0 || size.y == 0)
+                    {
+                        mSceneCapture->cancel("Scene capture requires a renderable editor window.");
+                        mSceneCapture.reset();
+                    }
+                    else
+                        mSceneCapture->render();
+                }
+#endif
+                // 在主线程采集快照随命令传下去: 渲染线程现场遍历 mTabManager 可能读到创建 proxy 的命令还没排到的新窗口
                 std::vector<TextureProxyHandle> prepareTextures;
                 mThumbnailProvider.collectPrepareTextures(prepareTextures);
                 mTabManager.collectPrepareTextures(prepareTextures);
 
-                // Visualization: PointLight 画线框球(半径=衰减半径), SpotLight 画线框锥体(锥轴跟
-                // 聚光灯锥轴同一个 -Z 约定, 直接拿实体的世界变换用, 不需要额外重映射), 都需要
-                // 深度测试(会被真实几何体遮挡, 不是常驻置顶的 Handle), 同样的道理必须在主线程
-                // 遍历 mEngine.getScene()——碰撞体可视化的公共变换: 实体世界矩阵(带旋转+缩放)+
-                // 把平移换成 Collider::getWorldCenter()(mCenter 按世界旋转偏移之后的世界坐标,
-                // 跟建物理体时用的是同一个公式)——CompoundCollider/PlaneCollider 暂不实现
-                auto colliderTransform = [](Collider& collider, Entity& entity) -> double4x4
-                {
-                    double4x4 matrix = entity.getTransform().getWorldMatrix();
-                    matrix[3] = double4(collider.getWorldCenter(), 1.0);
-                    return matrix;
-                };
-
-                VisualizationEmitter visualizationEmitter;
-                for (const TRef<Entity>& entity : mEngine.getScene()->getEntities())
-                {
-                    if (PointLight* pointLight = entity->getComponent<PointLight>())
-                    {
-                        visualizationEmitter.drawWireframeSphere(entity->getTransform().getWorldMatrix(), pointLight->getAttenuationRadius());
-                    }
-                    if (SpotLight* spotLight = entity->getComponent<SpotLight>())
-                    {
-                        float halfAngleRadians = spotLight->getOuterConeAngle() * (Math::PI / 180.0f);
-                        visualizationEmitter.drawWireframeLightCone(entity->getTransform().getWorldMatrix(), spotLight->getAttenuationRadius(), halfAngleRadians);
-                    }
-                    if (MeshCollider* meshCollider = entity->getComponent<MeshCollider>())
-                    {
-                        if (StaticMesh* mesh = meshCollider->getMesh())
-                        {
-                            GeometryProxyHandle geometryHandle = mesh->getOrCreateGeometryProxy(meshCollider->getLODLevel());
-                            visualizationEmitter.drawWireframeGeometry(geometryHandle, entity->getTransform().getWorldMatrix());
-                        }
-                    }
-                    if (BoxCollider* boxCollider = entity->getComponent<BoxCollider>())
-                    {
-                        visualizationEmitter.drawWireframeBox(colliderTransform(*boxCollider, *entity), boxCollider->getHalfExtent());
-                    }
-                    if (SphereCollider* sphereCollider = entity->getComponent<SphereCollider>())
-                    {
-                        visualizationEmitter.drawWireframeSphere(colliderTransform(*sphereCollider, *entity), sphereCollider->getRadius());
-                    }
-                    if (CapsuleCollider* capsuleCollider = entity->getComponent<CapsuleCollider>())
-                    {
-                        visualizationEmitter.drawWireframeCapsule(colliderTransform(*capsuleCollider, *entity), capsuleCollider->getRadius(), capsuleCollider->getHalfHeight());
-                    }
-                    if (CylinderCollider* cylinderCollider = entity->getComponent<CylinderCollider>())
-                    {
-                        visualizationEmitter.drawWireframeCylinder(colliderTransform(*cylinderCollider, *entity), cylinderCollider->getRadius(), cylinderCollider->getHalfHeight());
-                    }
-                    if (ConvexHullCollider* convexHullCollider = entity->getComponent<ConvexHullCollider>())
-                    {
-                        if (ConvexHull* hull = convexHullCollider->getHull())
-                        {
-                            visualizationEmitter.drawWireframeGeometry(hull->getOrCreateGeometryProxy(), colliderTransform(*convexHullCollider, *entity));
-                        }
-                    }
-                }
-                VisualizationItems visualizationItems = visualizationEmitter.takeItems();
-
-                // Visualization 只画进编辑器自己的 SceneView 视口, 不影响游戏内相机——SceneView 是
-                // 单例窗口, 没开着就直接跳过(不采集也不提交)。CameraProxy 是编辑器相机自己创建、
-                // 独占持有的, 这个 handle 天然就唯一对应它, 不需要从一堆相机里挑。
-                SceneView* sceneViewWindow = mTabManager.getMainTab().getSceneView();
-                CameraProxyHandle visualizationCameraProxyHandle;
-                SceneProxyHandle visualizationSceneProxyHandle;
-                if (sceneViewWindow)
-                {
-                    EditorCamera& editorCamera = sceneViewWindow->getViewport().getCamera();
-                    visualizationCameraProxyHandle = editorCamera.getProxyHandle();
-                    visualizationSceneProxyHandle = editorCamera.getAttachedSceneProxyHandle();
-                }
-
                 ImDrawData* drawData = mPendingDrawData;
                 Context::get().getRenderFrontend().enqueueLambda(
-                    [drawData, prepareTextures = std::move(prepareTextures), visualizationCameraProxyHandle, visualizationSceneProxyHandle, visualizationItems = std::move(visualizationItems)](FrameContext& context) mutable
+                    [drawData, prepareTextures = std::move(prepareTextures)](FrameContext& context) mutable
                     {
-                        // Editor 这个 lambda 排在 Scene::tick() 那次 enqueueLambda(建好这一帧的
-                        // 渲染图、CameraProxy::getSceneViewGroup() 也在其中被调用过一次)之后执行,
-                        // 所以这里读到的 getLastSceneView() 就是这一帧刚缓存的新值, 不存在延迟。
-                        CameraProxy* cameraProxy = context.getProxyManager().getProxy(visualizationCameraProxyHandle);
-                        SceneProxy* sceneProxy = context.getProxyManager().getProxy(visualizationSceneProxyHandle);
-                        if (cameraProxy && sceneProxy)
-                        {
-                            if (const hyp::SceneView* sceneView = cameraProxy->getLastSceneView())
-                            {
-                                VisualizationPass::addToRenderGraph(context.getRenderGraph(), Context::get().getRendererContext(), *sceneProxy, *sceneView, *cameraProxy, std::move(visualizationItems));
-                            }
-                        }
-
                         context.getRenderGraph().addPresentPass<EditorPresentData>(
                             "EditorPresent"_hs,
                             [drawData, &prepareTextures](rg::RenderGraph::Builder& builder, EditorPresentData& data)
@@ -276,11 +216,7 @@ namespace hyp::ed
                             },
                             [](rg::ExecuteContext& context, EditorPresentData& data)
                             {
-                                // 这些纹理只给 ImGui 用, 从不绑到任何 Material 上, 没有别的地方
-                                // 会替它们调 TextureProxy::prepare() 把 pending upload 传上 GPU——
-                                // 这里手动补一次。必须在 beginPass() 之前做(barrier 不能出现在
-                                // render pass 内部), 所以这个 present pass 传了 Skip_Begin_Pass,
-                                // 自己手动控制 beginPass 的时机。
+                                // 这些纹理只给 ImGui 用, 没有别的路径会替它们调 prepare()
                                 auto& cmdList = context.getCommandList();
                                 auto& proxyManager = context.getRenderBackend().getProxyManager();
                                 for (TextureProxyHandle handle : data.prepareTextures)
@@ -289,6 +225,7 @@ namespace hyp::ed
                                         proxy->prepare(cmdList);
                                 }
 
+                                // prepare() 会插 barrier, 必须在 beginPass() 之前
                                 context.beginPass();
                                 ImGuiBackend::renderDrawData(cmdList, data.drawData);
                             },
@@ -300,10 +237,179 @@ namespace hyp::ed
         );
     }
 
+    void Editor::bindGlobalShortcuts()
+    {
+        mGlobalShortcuts.bind("Undo", ImGuiMod_Ctrl | ImGuiKey_Z,
+            [this]
+            {
+                if (UndoStack* stack = mTabManager.getFocusedUndoStack())
+                    stack->undo();
+            });
+        mGlobalShortcuts.bind("Redo", ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z,
+            [this]
+            {
+                if (UndoStack* stack = mTabManager.getFocusedUndoStack())
+                    stack->redo();
+            });
+        mGlobalShortcuts.bind(kShortcutSaveCurrentAsset, ImGuiMod_Ctrl | ImGuiKey_S,
+            [this]
+            {
+                if (EditorTab* tab = mTabManager.getActiveTab())
+                    tab->save();
+            });
+        mGlobalShortcuts.bind(kShortcutSaveAll, ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S, [this] { saveAll(); });
+        mGlobalShortcuts.bind("PreviousTab",ImGuiMod_Ctrl | ImGuiKey_Q, [this] { mTabManager.activatePreviousTab(); });
+        mGlobalShortcuts.bind("NextTab", ImGuiMod_Ctrl | ImGuiKey_E, [this] { mTabManager.activateNextTab(); });
+    }
+
+#if HYP_WITH_PYTHON
+    std::unique_ptr<McpServer> Editor::createMcpServer()
+    {
+        using Json = nlohmann::json;
+        auto result = [](const Json& value, bool error = false) {
+            return Json{{"content", Json::array({{{"type", "text"}, {"text", value.dump()}}})}, {"isError", error}};
+        };
+        McpServer::Handlers handlers;
+        handlers.emplace("editor_status", McpServer::Handler{[this, result](const Json&) {
+            Scene* scene = mEngine.getScene();
+            return result({{"scene_available", scene != nullptr}, {"play_state", scene && scene->getPlayState() != PlayState::Stopped ? "playing_or_paused" : "stopped"},
+                {"python_available", true}, {"undo_available", false}});
+        }, {}, {}});
+        handlers.emplace("python_api", McpServer::Handler{[result](const Json& arguments) {
+            std::ifstream input(Platform::getExecutableDir() / "PythonAPI.md", std::ios::binary);
+            if (!input)
+                return result({{"error", "Python API documentation was not found."}}, true);
+            std::string documentation(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>{});
+            documentation.erase(std::remove(documentation.begin(), documentation.end(), '\r'), documentation.end());
+            if (arguments.contains("topic"))
+            {
+                const std::string heading = "## " + arguments.at("topic").get<std::string>() + "\n";
+                const size_t begin = documentation.find(heading);
+                if (begin == std::string::npos)
+                    return result({{"error", "Unknown documentation topic; call without a topic to see the full reference."}}, true);
+                const size_t end = documentation.find("\n## ", begin + heading.size());
+                documentation = documentation.substr(begin, end == std::string::npos ? end : end - begin);
+            }
+            return result({{"documentation", documentation}});
+        }, {}, {"topic"}});
+        handlers.emplace("reset_python", McpServer::Handler{[this, result](const Json&) {
+            mPythonHost->reset();
+            return result({{"reset", true}});
+        }, {}, {}});
+        handlers.emplace("get_asset_thumbnail", McpServer::Handler{{}, {"path"}, {},
+            [this, result](const Json& arguments, std::function<void(const Json&)> complete, std::function<bool()> cancelled) {
+                const std::string path = arguments.at("path").get<std::string>();
+                Asset* asset = mEngine.get<AssetManager>().getAsset(path);
+                if (!asset)
+                {
+                    LOG_WARN("Cannot get thumbnail: asset '{}' was not found.", path);
+                    complete(result({{"error", "Asset not found."}, {"path", path}}, true));
+                    return;
+                }
+                const std::string type = asset->getRootClass() ? std::string(asset->getRootClass()->getName().toStringView()) : "unknown";
+                mThumbnailProvider.requestThumbnailPng(asset->getRootGuid(),
+                    [path, type, complete = std::move(complete), result](std::vector<uint8_t> png, std::string error) {
+                        if (!error.empty())
+                        {
+                            LOG_WARN("Cannot get thumbnail for '{}': {}", path, error);
+                            complete(result({{"error", error}, {"path", path}}, true));
+                            return;
+                        }
+                        complete(McpServer::imageResult(png, "image/png", Json{{"path", path}, {"class_name", type}}.dump()));
+                    }, std::move(cancelled));
+            }});
+        handlers.emplace("capture_scene", McpServer::Handler{{}, {"position", "target"},
+            {"up", "horizontal_fov", "width", "height", "near_plane", "far_plane", "exposure_compensation"},
+            [this, result](const Json& arguments, std::function<void(const Json&)> complete, std::function<bool()> cancelled)
+            {
+                auto fail = [&](const char* message) {
+                    LOG_WARN("Cannot capture scene: {}", message);
+                    complete(result({{"error", message}}, true));
+                };
+                Scene* scene = mEngine.getScene();
+                if (!scene) { fail("No scene is active."); return; }
+                if (mSceneCapture) { fail("Another scene capture is already in progress."); return; }
+                auto readVector = [](const Json& value) {
+                    return double3(value[0].get<double>(), value[1].get<double>(), value[2].get<double>());
+                };
+                const double3 position = readVector(arguments.at("position"));
+                const double3 target = readVector(arguments.at("target"));
+                const double3 up = arguments.contains("up") ? readVector(arguments.at("up")) : double3(0.0, 0.0, 1.0);
+                const double3 direction = target - position;
+                const double directionLength = glm::length(direction);
+                const double upLength = glm::length(up);
+                const double fov = arguments.value("horizontal_fov", 90.0);
+                const double nearPlane = arguments.value("near_plane", 0.01);
+                const double farPlane = arguments.value("far_plane", 0.0);
+                const double compensation = arguments.value("exposure_compensation", 0.0);
+                const int64_t width = arguments.value("width", int64_t(1024));
+                const int64_t height = arguments.value("height", int64_t(576));
+                auto finite = [](double3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); };
+                if (!finite(position) || !finite(target) || !finite(up) || !std::isfinite(directionLength) ||
+                    !std::isfinite(upLength) || directionLength < 1e-6 || upLength < 1e-6 ||
+                    glm::length(glm::cross(direction / directionLength, up / upLength)) < 1e-4 ||
+                    !std::isfinite(fov) || fov <= 1.0 || fov >= 179.0 ||
+                    !std::isfinite(nearPlane) || nearPlane < 1e-6 || nearPlane > 1e6 ||
+                    !std::isfinite(farPlane) || (farPlane != 0.0 && (farPlane <= nearPlane || farPlane > 1e9)) ||
+                    !std::isfinite(compensation) || compensation < -20.0 || compensation > 20.0 ||
+                    width < 16 || width > 2048 || height < 16 || height > 2048)
+                {
+                    fail("Invalid camera parameters, exposure or image dimensions.");
+                    return;
+                }
+                const float3 forward = float3(direction / directionLength);
+                const float3 cameraUp = float3(up / upLength);
+                const Json metadata = {{"position", arguments.at("position")}, {"target", arguments.at("target")},
+                    {"up", Json::array({cameraUp.x, cameraUp.y, cameraUp.z})}, {"horizontal_fov", fov},
+                    {"width", width}, {"height", height}, {"near_plane", nearPlane}, {"far_plane", farPlane},
+                    {"exposure", {{"mode", "manual"}, {"aperture", 1.0}, {"shutter_speed", 1.0},
+                        {"iso", 100.0}, {"compensation", compensation}}}};
+                mSceneCapture = std::make_unique<SceneCapture>(*scene, position, forward, cameraUp,
+                    uint2(static_cast<uint32_t>(width), static_cast<uint32_t>(height)),
+                    static_cast<float>(fov), static_cast<float>(nearPlane), static_cast<float>(farPlane),
+                    static_cast<float>(compensation),
+                    [complete = std::move(complete), result, metadata](std::vector<uint8_t> png, const char* error)
+                    {
+                        if (error)
+                        {
+                            LOG_WARN("Cannot capture scene: {}", error);
+                            complete(result({{"error", error}}, true));
+                        }
+                        else complete(McpServer::imageResult(png, "image/png", metadata.dump()));
+                    }, std::move(cancelled));
+            }});
+        handlers.emplace("execute_python", McpServer::Handler{[this, result](const Json& arguments) {
+            Scene* scene = mEngine.getScene();
+            if (!scene || scene->getPlayState() != PlayState::Stopped)
+                return result({{"executed", false}, {"error", "Python scripts require a stopped scene."}}, true);
+            const auto execution = mPythonHost->execute(arguments.at("source").get<std::string>());
+            if (execution.executed)
+                mPythonSceneModified = true;
+            return result({{"executed", execution.executed}, {"succeeded", execution.succeeded}, {"stdout", execution.standardOutput},
+                {"stderr", execution.standardError}, {"error", execution.error}, {"undo_available", false},
+                {"message", "Script changes may persist even after an error and cannot be undone."}}, !execution.succeeded);
+        }, {"source"}, {}});
+        return std::make_unique<McpServer>(
+            mEngine.get<Config>().getResourceDir() / "McpServer" / "tools.json",
+            std::move(handlers));
+    }
+#endif
+
     Editor::~Editor()
     {
+#if HYP_WITH_PYTHON
+        mMcpServer->stop();
+        mSceneCapture.reset();
+#endif
         mTabManager.clear();
+#if HYP_WITH_PYTHON
+        mMcpServer.reset();
+        mPythonHost.reset();
+#endif
+        mSceneVisualization.reset();
+        mCurrentScene->invokePreDestroy();
         mCurrentScene = nullptr;
+        mCurrentSceneAsset->forceUnload();
         mThumbnailProvider.shutdown();
         mEngine.shutdown();
         ImGuiBackend::shutdown();
@@ -342,21 +448,18 @@ namespace hyp::ed
         return snapshot;
     }
 
-    TRef<Scene> Editor::restoreSceneFromSnapshot(const SceneSnapshot& snapshot)
+    Scene* Editor::restoreSceneFromSnapshot(const SceneSnapshot& snapshot)
     {
         SerializeContext loadContext(true, snapshot.rootGuid);
         loadContext.setImportEntries(snapshot.importEntries);
         loadContext.setExportEntries(snapshot.exportEntries);
         loadContext.setBulkSection(snapshot.bulkSection);
 
-        // 场景引用的其它资产(Mesh/Material 等)在 import 表里只有 guid, 这里跟
-        // Asset::load() 一样按 guid 查 AssetManager 解析成活对象——不同的是 Scene 不是
-        // 真正的 Asset 文件, 不需要经过 AssetHeader/AssetImportEntry::assetPath 那一层。
         auto& assetManager = Context::get().getAssetManager();
         for (const AssetImportEntry& importEntry : snapshot.importEntries)
         {
             Asset* asset = assetManager.getAsset(importEntry.guid);
-            loadContext.registerKnownObject(importEntry.guid, asset ? asset->getOrLoadRootObject().get() : nullptr);
+            loadContext.registerKnownObject(importEntry.guid, asset ? asset->getOrLoadRootObject() : nullptr);
         }
 
         BinaryLoader loader;
@@ -390,8 +493,8 @@ namespace hyp::ed
             return *existingAsset;
         }
 
-        TRef<Scene> emptyScene = createObject<Scene>(nullptr);
-        Asset* asset = assetManager.createAsset(kDefaultScenePath, emptyScene.get());
+        Scene* emptyScene = createObject<Scene>(nullptr);
+        Asset* asset = assetManager.createAsset(kDefaultScenePath, emptyScene);
         assert(asset && "Project/DefaultScene is already taken by a different asset");
         asset->save();
         config.setDefaultScenePath(asset->getPath());
@@ -400,63 +503,72 @@ namespace hyp::ed
 
     void Editor::play()
     {
-        assert(mCurrentScene->getPlayState() == PlayState::Stoped);
+        assert(mCurrentScene->getPlayState() == PlayState::Stopped);
 
-        mEditSceneSnapshot = std::make_unique<SceneSnapshot>(captureSceneSnapshot(mCurrentScene.get()));
-        if (SceneView* sceneView = mTabManager.getMainTab().getSceneView())
-            sceneView->getViewport().detachCamera();
+        if (!compileScriptsForPlay())
+            return;
 
-        // 同一时间只能有一份 Scene 实例存在, 避免 Play/Edit 两棵树的同一批 guid 同时注册
-        // 进 GuidRegistry——mEngine 自己也用 TRef 握着当前场景(见 Engine::setScene()),
-        // 光把 mCurrentScene 置空引用还没清完, 必须连它一起置空才会真正触发销毁。
+#if HYP_WITH_PYTHON
+        if (mSceneCapture) { mSceneCapture->cancel("Scene changed during capture."); mSceneCapture.reset(); }
+#endif
+
+        mEditSceneSnapshot = std::make_unique<SceneSnapshot>(captureSceneSnapshot(mCurrentScene));
+        mTabManager.getMainTab().setScene(nullptr);
+
+        // mEngine 和 mCurrentSceneAsset 也持有当前场景的引用, 必须一起放手才会真正销毁, 否则新旧两棵树的 guid 会同时注册进 GuidRegistry
+        mSceneVisualization.reset();
+        mCurrentScene->invokePreDestroy();
         mCurrentScene = nullptr;
         mEngine.setScene(nullptr);
+        mCurrentSceneAsset->forceUnload();
 
         mCurrentScene = restoreSceneFromSnapshot(*mEditSceneSnapshot);
-        mEngine.setScene(mCurrentScene.get());
+        mCurrentSceneAsset->setRootObject(mCurrentScene);
+        mEngine.setScene(mCurrentScene);
+        mTabManager.getMainTab().setScene(mCurrentScene);
+        mCurrentScene->getScriptSystem().setBackend(mScriptBackend.get());
         mCurrentScene->setPlayState(PlayState::Playing);
         mSelection.clear();
 
-        // Edit 模式的历史挪到一边存着, 换一份全新的空栈给 Play 期间用——Play 期间允许照常
-        // 编辑、照常 undo/redo, 但这些记录随 Play 场景一起是一次性的, 不需要跟 Edit 模式的
-        // 历史混在一起。
         mPlaySavedUndoStack = std::move(mUndoStack);
         mUndoStack = UndoStack();
     }
 
     void Editor::pause()
     {
-        assert(mCurrentScene->getPlayState() != PlayState::Stoped);
+        assert(mCurrentScene->getPlayState() != PlayState::Stopped);
         mCurrentScene->setPlayState(PlayState::Paused);
     }
 
     void Editor::resume()
     {
-        assert(mCurrentScene->getPlayState() != PlayState::Stoped);
+        assert(mCurrentScene->getPlayState() != PlayState::Stopped);
         mCurrentScene->setPlayState(PlayState::Playing);
     }
 
     void Editor::stop()
     {
-        assert(mCurrentScene->getPlayState() != PlayState::Stoped);
+#if HYP_WITH_PYTHON
+        if (mSceneCapture) { mSceneCapture->cancel("Scene changed during capture."); mSceneCapture.reset(); }
+#endif
+        assert(mCurrentScene->getPlayState() != PlayState::Stopped);
         assert(mEditSceneSnapshot);
-        if (SceneView* sceneView = mTabManager.getMainTab().getSceneView())
-            sceneView->getViewport().detachCamera();
+        mCurrentScene->setPlayState(PlayState::Stopped);
+        mTabManager.getMainTab().setScene(nullptr);
 
-        // 同一时间只能有一份 Scene 实例存在, 原因同 play()——先把 Play 场景连同 mEngine
-        // 自己握的那份引用一起清空(Scene::~Scene() 销毁场上所有 Entity/Component/
-        // SceneProxy), 保证 Play 场景那批 guid 真的从 GuidRegistry 里注销了, 再反序列化
-        // 出新的编辑场景, 不会跟还没注销的旧 guid 冲突。
+        mSceneVisualization.reset();
+        mCurrentScene->invokePreDestroy();
         mCurrentScene = nullptr;
         mEngine.setScene(nullptr);
+        mCurrentSceneAsset->forceUnload();
 
         mCurrentScene = restoreSceneFromSnapshot(*mEditSceneSnapshot);
+        mCurrentSceneAsset->setRootObject(mCurrentScene);
         mEditSceneSnapshot = nullptr;
-        mEngine.setScene(mCurrentScene.get());
+        mEngine.setScene(mCurrentScene);
+        mTabManager.getMainTab().setScene(mCurrentScene);
         mSelection.clear();
 
-        // 换回 Play 前保存的历史——Play 期间那份连同它积累的记录一起被这次移动赋值覆盖掉,
-        // 直接析构, 不需要手动清。
         mUndoStack = std::move(mPlaySavedUndoStack);
     }
 
@@ -469,16 +581,219 @@ namespace hyp::ed
     PlayState Editor::getPlayState() const
     {
         Scene* scene = mEngine.getScene();
-        return scene ? scene->getPlayState() : PlayState::Stoped;
+        return scene ? scene->getPlayState() : PlayState::Stopped;
     }
 
-    void Editor::saveCurrentScene()
+    bool Editor::saveCurrentScene()
     {
-        assert(getPlayState() == PlayState::Stoped);
+        assert(getPlayState() == PlayState::Stopped);
 
-        mCurrentSceneAsset.setRootObject(mCurrentScene.get());
-        bool saved = mCurrentSceneAsset.save();
-        assert(saved);
-        mCurrentSceneAsset.forceUnload();
+        bool saved = mCurrentSceneAsset->save();
+        if (!saved)
+        {
+            LOG_ERROR("Failed to save scene '{}'.", mCurrentSceneAsset->getPath());
+            return false;
+        }
+        mUndoStack.markSaved();
+#if HYP_WITH_PYTHON
+        mPythonSceneModified = false;
+#endif
+        return true;
+    }
+
+    void Editor::requestScene(Asset& asset)
+    {
+        if (&asset == mCurrentSceneAsset || asset.getRootClass() != Scene::staticClass())
+            return;
+        if (getPlayState() != PlayState::Stopped)
+        {
+            LOG_WARN("Cannot switch scenes while playing.");
+            return;
+        }
+        if (!mPendingSceneGuid.isValid())
+            mPendingSceneGuid = asset.getRootGuid();
+    }
+
+    void Editor::drawSceneSwitchPopup()
+    {
+        if (!mPendingSceneGuid.isValid())
+            return;
+
+        Asset* asset = mEngine.get<AssetManager>().getAsset(mPendingSceneGuid);
+        if (!asset || getPlayState() != PlayState::Stopped)
+        {
+            mPendingSceneGuid = {};
+            mSceneSwitchConfirmOpen = false;
+            return;
+        }
+
+        bool modified = mUndoStack.isModified();
+#if HYP_WITH_PYTHON
+        modified = modified || mPythonSceneModified;
+#endif
+        if (!mSceneSwitchConfirmOpen && !modified)
+        {
+            mPendingSceneGuid = {};
+            switchScene(*asset);
+            return;
+        }
+
+        if (!mSceneSwitchConfirmOpen)
+        {
+            ImGui::OpenPopup("Unsaved Scene###ConfirmSceneSwitch");
+            mSceneSwitchConfirmOpen = true;
+        }
+        if (!ImGui::BeginPopupModal("Unsaved Scene###ConfirmSceneSwitch", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            return;
+
+        ImGui::Text("Save changes to '%s' before switching scenes?", mCurrentSceneAsset->getPath().c_str());
+        if (ImGui::Button("Save"))
+        {
+            if (saveCurrentScene())
+            {
+                mPendingSceneGuid = {};
+                mSceneSwitchConfirmOpen = false;
+                ImGui::CloseCurrentPopup();
+                switchScene(*asset);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Discard"))
+        {
+            mPendingSceneGuid = {};
+            mSceneSwitchConfirmOpen = false;
+            ImGui::CloseCurrentPopup();
+            switchScene(*asset);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel"))
+        {
+            mPendingSceneGuid = {};
+            mSceneSwitchConfirmOpen = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    void Editor::switchScene(Asset& asset)
+    {
+        Scene* scene = asset.getOrLoadRootObject<Scene>();
+        if (!scene)
+        {
+            LOG_ERROR("Failed to load scene '{}'.", asset.getPath());
+            return;
+        }
+
+#if HYP_WITH_PYTHON
+        if (mSceneCapture) { mSceneCapture->cancel("Scene changed during capture."); mSceneCapture.reset(); }
+#endif
+        mTabManager.getMainTab().setScene(nullptr);
+        mSelection.syncScene(nullptr);
+        mUndoStack.clear();
+        mSceneVisualization.reset();
+        mCurrentScene->invokePreDestroy();
+        mCurrentScene = nullptr;
+        mEngine.setScene(nullptr);
+        mCurrentSceneAsset->forceUnload();
+        mCurrentSceneAsset->setDirty(false);
+
+        mCurrentSceneAsset = &asset;
+        mCurrentScene = scene;
+        mEngine.setScene(mCurrentScene);
+        mTabManager.getMainTab().setScene(mCurrentScene);
+        mSelection.syncScene(mCurrentScene);
+        mUndoStack.markSaved();
+#if HYP_WITH_PYTHON
+        mPythonSceneModified = false;
+#endif
+    }
+
+    void Editor::saveAll()
+    {
+        for (const std::unique_ptr<AssetEditorTab>& tab : mTabManager.getAssetTabs())
+        {
+            if (tab->hasUnsavedChanges() && !tab->applyPendingChanges())
+            {
+                tab->onApplyBlocked(EditorTab::PendingApplyAction::Save, [this] { saveAll(); });
+                tab->requestFocus();
+                return;
+            }
+        }
+
+        std::vector<Asset*> dirtyAssets;
+        Context::get().getAssetManager().forEachAsset(
+            [&](Asset* asset)
+            {
+                if (asset->isDirty() && asset != mCurrentSceneAsset)
+                    dirtyAssets.push_back(asset);
+            });
+        for (Asset* asset : dirtyAssets)
+        {
+            if (!asset->save())
+                LOG_ERROR("Failed to save asset '{}'.", asset->getPath());
+        }
+
+        if (getPlayState() == PlayState::Stopped)
+            saveCurrentScene();
+    }
+
+    bool Editor::compileScriptsForPlay()
+    {
+        for (const std::unique_ptr<AssetEditorTab>& tab : mTabManager.getAssetTabs())
+        {
+            if (tab->hasUnsavedChanges() && !tab->applyPendingChanges())
+            {
+                tab->requestFocus();
+                return false;
+            }
+        }
+
+        ScriptBuildService& buildService = ScriptBuildService::get();
+        const ScriptBuildResult build = buildService.build(mEngine.get<AssetManager>());
+        switch (build.status)
+        {
+        case ScriptBuildResult::Status::No_Scripts:
+            mScriptBackend.reset();
+            return true;
+        case ScriptBuildResult::Status::Unavailable:
+            return false;
+        case ScriptBuildResult::Status::Failed:
+            LOG_ERROR("C# Play compilation failed: {}", build.compiler.error);
+            return false;
+        case ScriptBuildResult::Status::Succeeded:
+            break;
+        }
+
+        const ScriptCompilerResult& result = build.compiler;
+        if (result.outputs.size() != 1)
+        {
+            LOG_ERROR("C# Play currently requires exactly one script assembly, but {} were produced.", result.outputs.size());
+            return false;
+        }
+
+        const ScriptCompilerOutput& compiledAssembly = result.outputs.front();
+        const std::filesystem::path runtimeAssemblyPath = buildService.getOutputDirectory() /
+            (std::string(compiledAssembly.assemblyName.toStringView()) + ".Play." +
+                std::to_string(++mScriptPlayGeneration) + ".dll");
+        std::error_code copyError;
+        std::filesystem::copy_file(compiledAssembly.assemblyPath, runtimeAssemblyPath,
+            std::filesystem::copy_options::overwrite_existing, copyError);
+        if (copyError)
+        {
+            LOG_ERROR("Failed to stage C# runtime assembly: {}", copyError.message());
+            return false;
+        }
+
+        const ManagedArtifacts& runtimeArtifacts = buildService.getRuntimeArtifacts();
+        DotNetError error;
+        mScriptBackend = std::make_unique<cs::CSharpBindingBackend>();
+        if (!mScriptBackend->initialize(runtimeArtifacts.runtimeConfig, runtimeArtifacts.assembly,
+                runtimeAssemblyPath, &error))
+        {
+            LOG_ERROR("Failed to initialize CSharpBinding: {}", error.message);
+            mScriptBackend.reset();
+            return false;
+        }
+        return true;
     }
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <RenderBase/RenderBackend.h>
 
 #include <span>
@@ -7,7 +8,7 @@ namespace hyp
 {
     // draw-call 内实例号(SV_InstanceID)到 DrawItem::instanceIndex 的重映射表(shader 里的 sIndices),
     // 同时也给 GlobalDistanceFieldCompositePass 传合成候选数据——固定容量, 没有扩容机制
-    class IndicesBuffer
+    class HYP_API IndicesBuffer
     {
     public:
         explicit IndicesBuffer(RenderBackend& renderBackend);
@@ -27,9 +28,9 @@ namespace hyp
         bool upload(rhi::CommandList& cmdList, std::span<const uint32_t> indices);
 
     private:
-        static constexpr size_t kCapacity = 65536;
+        static constexpr size_t kCapacity = 131072;
 
         RenderBackend& mRenderBackend;
-        TRef<rhi::Buffer> mBuffer;
+        TRefCountPtr<rhi::Buffer> mBuffer;
     };
 }

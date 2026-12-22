@@ -66,6 +66,8 @@ namespace hyp
 
             // 只在 overrideMass 为 true 时生效。
             float mass = 1.0f;
+            float linearDamping = 0.05f;
+            float angularDamping = 0.05f;
             bool overrideMass = false;
 
             // 相对 buildJoltShape() 产出的 Shape 自身局部原点的偏移, 只在 overrideCenterOfMass
@@ -73,7 +75,7 @@ namespace hyp
             float3 centerOfMassOffset = float3(0.0f);
             bool overrideCenterOfMass = false;
 
-            TRef<PhysicsMaterial> material;
+            PhysicsMaterial* material = nullptr;
         };
 
         PhysicsBodyHandle createBody(const BodySettings& bodySettings);
@@ -81,6 +83,8 @@ namespace hyp
         void destroyBody(PhysicsBodyHandle handle);
 
         void setBodyMotionType(PhysicsBodyHandle handle, MotionType motionType);
+
+        void setBodyDamping(PhysicsBodyHandle handle, float linearDamping, float angularDamping);
 
         struct ConstraintSettings
         {
@@ -104,7 +108,9 @@ namespace hyp
         // 模拟覆盖掉。
         void setBodyTransform(PhysicsBodyHandle handle, double3 position, Quaternion rotation);
 
-        // 力和力矩要每帧调用: 按这一帧的 deltaTime 折算成冲量, 在下一次推进物理步时施加, 与帧率无关。
+        // 力和力矩要持续调用: 按调用时那一帧或那一步的 deltaTime 折算成冲量, 下一次推进物理步时施加, 与帧率无关。
+        void moveKinematicBody(PhysicsBodyHandle handle, double3 position, Quaternion rotation, float deltaTime);
+
         void addForce(PhysicsBodyHandle handle, float3 force);
 
         void addForceAtPosition(PhysicsBodyHandle handle, float3 force, double3 worldPosition);
@@ -132,8 +138,12 @@ namespace hyp
         // 返回与球形有重叠的 Body 的 ownerId, 按 Body 去重。
         std::vector<Guid> overlapSphere(double3 center, float radius, const PhysicsQueryParams& params) const;
 
-        // 外部只管喂真实 deltaTime, 固定步长的 accumulator 逻辑在内部, 见 .cpp。
-        void update(float deltaTime);
+        // step() 内部只积分固定子步内新加的力, 帧内更早加的力靠帧首调用这个函数积分。
+        void integratePendingForces(float deltaTime);
+
+        void step(float deltaTime);
+
+        void collectOverlapEvents();
 
         std::vector<PhysicsOverlapEvent> takeOverlapEvents();
 
@@ -194,8 +204,6 @@ namespace hyp
 
         std::vector<JPH::BodyID> getIgnoredBodyIds(const PhysicsQueryParams& params) const;
 
-        void collectOverlapEvents();
-
         bool shouldSuspendOverlap(JPH::BodyID other) const;
 
         void pushOverlapEvent(const OverlapEntry& entry, bool begin);
@@ -252,11 +260,6 @@ namespace hyp
         // 有序容器让遍历顺序可复现。
         std::map<uint64_t, OverlapEntry> mActiveOverlaps;
         std::vector<PhysicsOverlapEvent> mPendingOverlapEvents;
-
-        // 固定步长模拟: 每帧真实 deltaTime 先攒进这里, 攒够一个步长就推进一次 Jolt, 不足一步
-        // 的余量留到下一帧接着攒——真实帧时间抖动直接喂给求解器会导致数值不稳定, 这是所有
-        // 物理引擎(包括 Jolt 自己的示例)的标准做法。
-        float mAccumulator = 0.0f;
 
         bool mBroadPhaseOptimized = false;
     };

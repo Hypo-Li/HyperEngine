@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <cstdint>
 #include <cstdlib>
 #include <vector>
@@ -38,7 +39,7 @@ namespace hyp
      * ------------------------------------------------------------------------------------------------
      */
 
-    class LinearAllocator
+    class HYP_API LinearAllocator
     {
     public:
         LinearAllocator(void* begin, void* end) noexcept;
@@ -137,7 +138,7 @@ namespace hyp
         void* mEnd = nullptr;
     };
 
-    class Arena
+    class HYP_API Arena
     {
     public:
         Arena(size_t size);

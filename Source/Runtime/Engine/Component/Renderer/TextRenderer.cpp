@@ -21,6 +21,14 @@ namespace hyp
         {
             return codepoint == ' ' || codepoint == '\t';
         }
+
+        std::string replaceLineBreakTags(std::string text)
+        {
+            constexpr std::string_view kTag = "<br>";
+            for (size_t position = text.find(kTag); position != std::string::npos; position = text.find(kTag, position + 1))
+                text.replace(position, kTag.size(), "\n");
+            return text;
+        }
     }
 
     TextRenderer::~TextRenderer() noexcept
@@ -161,7 +169,8 @@ namespace hyp
             breakValid = false;
         };
 
-        for (uint32_t codepoint : decodeUtf8(mText))
+        const std::string text = replaceLineBreakTags(mText);
+        for (uint32_t codepoint : decodeUtf8(text))
         {
             if (codepoint == '\r')
                 continue;
@@ -280,13 +289,13 @@ namespace hyp
     {
         auto c = new TClass<TextRenderer, QuadRenderer>("TextRenderer");
         c->setDisplayName("Text Renderer");
-        c->addProperty("Font", &TextRenderer::mFont);
-        c->addProperty("Text", &TextRenderer::mText);
-        c->addProperty("Font Size", &TextRenderer::mFontSize);
-        c->addProperty("Line Spacing", &TextRenderer::mLineSpacing);
-        c->addProperty("Letter Spacing", &TextRenderer::mLetterSpacing);
-        c->addProperty("Horizontal Alignment", &TextRenderer::mHorizontalAlignment);
-        c->addProperty("Max Width", &TextRenderer::mMaxWidth);
+        c->addProperty("Font", &TextRenderer::mFont)->addAttribute(attr::AssetPicker{})->setCustomSetter(&TextRenderer::setFont);
+        c->addProperty("Text", &TextRenderer::mText)->setCustomSetter(&TextRenderer::setText)->addAttribute(attr::Tooltip("Use <br> for line breaks"));
+        c->addProperty("Font Size", &TextRenderer::mFontSize)->setCustomSetter(&TextRenderer::setFontSize)->addAttribute(attr::Range{ 0.001f, 1000.0f, 0.01f });
+        c->addProperty("Line Spacing", &TextRenderer::mLineSpacing)->setCustomSetter(&TextRenderer::setLineSpacing)->addAttribute(attr::Range{ 0.0f, 10.0f, 0.01f });
+        c->addProperty("Letter Spacing", &TextRenderer::mLetterSpacing)->setCustomSetter(&TextRenderer::setLetterSpacing)->addAttribute(attr::Range{ -1.0f, 4.0f, 0.005f });
+        c->addProperty("Horizontal Alignment", &TextRenderer::mHorizontalAlignment)->setCustomSetter(&TextRenderer::setHorizontalAlignment);
+        c->addProperty("Max Width", &TextRenderer::mMaxWidth)->setCustomSetter(&TextRenderer::setMaxWidth)->addAttribute(attr::Range{ 0.0f, 10000.0f, 0.01f });
         return c;
     }
 }

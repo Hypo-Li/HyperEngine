@@ -1,10 +1,14 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Component.h"
 #include "Transform.h"
+
+#include <Renderer/RendererDefines.h>
+
 namespace hyp
 {
     class Scene;
-    class Entity : public Object
+    class HYP_API Entity final : public Object
     {
         friend class Scene;
         REFLECT_CLASS(Entity)
@@ -19,7 +23,7 @@ namespace hyp
 
         HString getName() const noexcept
         {
-            return mName;
+             return mName;
         }
 
         Transform& getTransform() const noexcept
@@ -89,7 +93,7 @@ namespace hyp
             return result;
         }
 
-        std::span<const TRef<Component>> getAllComponents() const noexcept
+        std::span<Component* const> getAllComponents() const noexcept
         {
             return mComponents;
         }
@@ -122,22 +126,34 @@ namespace hyp
 
         void setVisible(bool visible);
 
+        bool isVisibleInEditor() const noexcept { return mVisibleInEditor; }
+        void setVisibleInEditor(bool visible);
+        bool isEffectivelyVisible() const noexcept;
+
+        // 组件的增减/排序、可见性、移动性变化时自增, 不含 Transform 的变化(见 Transform::getChangeVersion())
+        uint32_t getChangeVersion() const noexcept
+        {
+            return mChangeVersion;
+        }
+
         virtual void finalizeCopy() override;
 
         virtual void finalizeLoad() override;
 
     private:
+        void markChanged() noexcept;
+        void notifyVisibilityChanged(bool visible);
+
+    private:
         HString mName;
-        std::vector<TRef<Component>> mComponents;
-        TRef<Transform> mTransform;
+        std::vector<Component*> mComponents;
+        Transform* mTransform = nullptr;
         Mobility mMobility = Mobility::Static;
         bool mVisible = true;
+        bool mVisibleInEditor = true;
+
+        uint32_t mChangeVersion = 0;
     };
 
-    // Mobility 这个枚举定义在 RenderBase/ProxyHandle.h(Renderer 也要用, 不能定义在 Engine 里
-    // 造成依赖倒置), 但反射类型只有 Engine/Editor 用得到, 不该让 RenderBase 反过来依赖
-    // Reflection——声明放在这里, 而不是跟着枚举定义放在 ProxyHandle.h
-    template <> Type* Reflection::createType<Mobility>();
-
-    template <> Type* Reflection::createType<Entity>();
+    template <> HYP_API Type* Reflection::createType<Entity>();
 }

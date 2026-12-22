@@ -2,6 +2,8 @@
 /Build
 /Out
 /.vs
-/Intermediate
+/Project
+/.omo
 .gitnexus
+__pycache__/
 *.pyc

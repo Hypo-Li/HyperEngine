@@ -1,4 +1,4 @@
-add_smart_library(Renderer)
+add_smart_library(Renderer OBJECT)
 
 target_link_libraries (Renderer PUBLIC Core RenderBase)
 

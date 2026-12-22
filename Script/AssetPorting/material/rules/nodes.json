@@ -1,0 +1,166 @@
+{
+  "version": 2,
+  "nodes": {
+    "ActorPositionWS": { "kind": "builtin" },
+    "CameraPositionWS": { "kind": "builtin" },
+    "CameraVectorWS": { "kind": "builtin" },
+    "TextureCoordinate": { "kind": "builtin" },
+    "WorldPosition": { "kind": "builtin", "consumes": ["WorldPositionShaderOffset"], "emit": { "handler": "worldPosition" } },
+    "ObjectPositionWS": { "kind": "builtin", "consumes": ["OriginType"] },
+    "ScreenPosition": { "kind": "builtin" },
+    "LocalPosition": {
+      "kind": "builtin",
+      "consumes": ["LocalOrigin", "IncludedOffsets"],
+      "supportedValues": { "LocalOrigin": ["Instance", "Primitive"] }
+    },
+    "ViewProperty": {
+      "kind": "builtin",
+      "consumes": ["Property"],
+      "supportedValues": { "Property": ["MEVP_TemporalSampleIndex"] }
+    },
+    "PixelDepth": { "kind": "builtin", "consumes": [], "ignores": ["ExternalCodeIdentifiers"] },
+    "CloudSampleAttribute": { "kind": "builtin", "consumes": [], "ignores": ["ExternalCodeIdentifiers"], "emit": { "handler": "cloudSampleAttribute" } },
+    "Time": { "kind": "builtin", "consumes": ["Period", "bOverride_Period", "bIgnorePause"], "emit": { "handler": "time" } },
+    "TextureProperty": { "kind": "builtin", "consumes": ["Property"], "supportedValues": { "Property": ["TMTM_TextureSize"] }, "emit": { "handler": "textureProperty" } },
+    "TruncateLWC": { "kind": "alias" },
+
+    "Constant": { "kind": "literal", "consumes": ["R"] },
+    "Constant2Vector": { "kind": "literal", "consumes": ["R", "G"] },
+    "Constant3Vector": { "kind": "literal", "consumes": ["Constant"] },
+    "Constant4Vector": { "kind": "literal", "consumes": ["Constant"] },
+    "StaticBool": { "kind": "literal", "consumes": ["Value"] },
+
+    "Add": { "kind": "expr", "emit": { "expr": "{A} + {B}" } },
+    "Subtract": { "kind": "expr", "emit": { "expr": "{A} - {B}" } },
+    "Multiply": { "kind": "expr", "emit": { "expr": "{A} * {B}" } },
+    "Divide": { "kind": "expr", "emit": { "expr": "{A} / {B}" } },
+    "LinearInterpolate": { "kind": "expr", "emit": { "expr": "lerp({A}, {B}, {Alpha})" } },
+    "OneMinus": { "kind": "expr", "emit": { "expr": "1.0 - {Input}", "width": "Input" } },
+    "ConstantBiasScale": { "kind": "expr", "consumes": ["Bias", "Scale"], "emit": { "expr": "({Input} + {Bias}) * {Scale}", "width": "Input" } },
+    "Power": { "kind": "expr", "emit": { "expr": "pow({Base}, {Exponent})", "width": "Base" } },
+    "Saturate": { "kind": "expr", "emit": { "expr": "saturate({Input})", "width": "Input" } },
+    "Clamp": {
+      "kind": "expr",
+      "consumes": ["ClampMode", "MinDefault", "MaxDefault"],
+      "supportedValues": { "ClampMode": ["CMODE_Clamp"] },
+      "emit": { "expr": "clamp({Input}, {Min}, {Max})", "width": "Input" }
+    },
+    "DotProduct": { "kind": "expr", "consumes": [], "emit": { "expr": "dot({A}, {B})", "width": 1 } },
+    "CrossProduct": { "kind": "expr", "consumes": [], "emit": { "expr": "cross({A}, {B})", "width": 3 } },
+    "Distance": { "kind": "expr", "consumes": [], "emit": { "expr": "distance({A}, {B})", "width": 1 } },
+    "Normalize": { "kind": "expr", "consumes": [], "emit": { "expr": "normalize({VectorInput})", "width": "VectorInput" } },
+    "Length": { "kind": "expr", "consumes": [], "emit": { "expr": "length({Input})", "width": 1 } },
+    "Sign": { "kind": "expr", "consumes": [], "emit": { "expr": "sign({Input})", "width": "Input" } },
+    "Abs": { "kind": "expr", "consumes": [], "emit": { "expr": "abs({Input})", "width": "Input" } },
+    "Ceil": { "kind": "expr", "consumes": [], "emit": { "expr": "ceil({Input})", "width": "Input" } },
+    "Floor": { "kind": "expr", "consumes": [], "emit": { "expr": "floor({Input})", "width": "Input" } },
+    "Round": { "kind": "expr", "consumes": [], "emit": { "expr": "floor({Input} + 0.5)", "width": "Input" } },
+    "Frac": { "kind": "expr", "consumes": [], "emit": { "expr": "frac({Input})", "width": "Input" } },
+    "SquareRoot": { "kind": "expr", "consumes": [], "emit": { "expr": "sqrt({Input})", "width": "Input" } },
+    "Max": { "kind": "expr", "consumes": [], "emit": { "expr": "max({A}, {B})" } },
+    "Min": { "kind": "expr", "consumes": [], "emit": { "expr": "min({A}, {B})" } },
+    "DDX": { "kind": "expr", "consumes": [], "emit": { "expr": "ddx({Value})", "width": "Value" } },
+    "DDY": { "kind": "expr", "consumes": [], "emit": { "expr": "ddy({Value})", "width": "Value" } },
+    "Sine": { "kind": "expr", "consumes": ["Period"], "emit": { "handler": "periodic", "function": "sin" } },
+    "Cosine": { "kind": "expr", "consumes": ["Period"], "emit": { "handler": "periodic", "function": "cos" } },
+    "AppendVector": { "kind": "expr", "consumes": [], "emit": { "handler": "appendVector" } },
+    "ComponentMask": { "kind": "expr", "consumes": ["R", "G", "B", "A"], "emit": { "handler": "componentMask" } },
+    "Transform": { "kind": "expr", "consumes": ["TransformSourceType", "TransformType"], "emit": { "handler": "transform" } },
+    "TransformPosition": { "kind": "expr", "consumes": ["TransformSourceType", "TransformType"], "supportedValues": { "TransformSourceType": ["TRANSFORMPOSSOURCE_Local", "TRANSFORMPOSSOURCE_World"], "TransformType": ["TRANSFORMPOSSOURCE_Local", "TRANSFORMPOSSOURCE_World"] }, "emit": { "handler": "transformPosition" } },
+    "CurveAtlasRowParameter": { "kind": "expr", "consumes": ["Atlas", "Curve", "Group", "ParameterName", "SortPriority", "AtlasCurveIndex", "AtlasWidth", "AtlasHeight"], "emit": { "handler": "curveAtlasRow" } },
+    "SphereMask": { "kind": "expr", "consumes": ["AttenuationRadius", "HardnessPercent"], "emit": { "handler": "sphereMask" } },
+    "Fresnel": { "kind": "expr", "consumes": ["Exponent", "BaseReflectFraction"], "pins": { "Normal": { "builtin": "VertexNormalWS" } }, "emit": { "handler": "fresnel" } },
+    "If": { "kind": "expr", "consumes": ["EqualsThreshold"], "pins": { "AEqualsB": { "pin": "AGreaterThanB" } }, "emit": { "handler": "ifNode" } },
+    "Panner": {
+      "kind": "expr",
+      "pins": { "Coordinate": { "builtin": "TextureCoordinate", "index": "$default" }, "Time": { "builtin": "GameTime" } }
+    },
+    "Rotator": {
+      "kind": "expr",
+      "consumes": ["CenterX", "CenterY", "Speed", "ConstCoordinate"],
+      "emit": { "handler": "rotator" },
+      "pins": { "Coordinate": { "builtin": "TextureCoordinate", "index": "$default" }, "Time": { "builtin": "GameTime" } }
+    },
+    "BumpOffset": { "kind": "expr", "pins": { "Coordinate": { "builtin": "TextureCoordinate", "index": "$default" } } },
+
+    "ScalarParameter": { "kind": "param", "paramType": "float" },
+    "VectorParameter": { "kind": "param", "paramType": "vector" },
+    "StaticBoolParameter": { "kind": "param", "paramType": "bool" },
+
+    "TextureSample": {
+      "kind": "texture",
+      "pins": {
+        "Coordinates": { "builtin": "TextureCoordinate", "index": "$default" },
+        "TextureObject": { "prop": "Texture" },
+        "MipValue": { "prop": "ConstMipValue" },
+        "AutomaticViewMipBiasValue": { "prop": "AutomaticViewMipBias" }
+      }
+    },
+    "TextureSampleParameter2D": { "extends": "TextureSample", "paramType": "texture2d" },
+
+    "FontSample": { "kind": "expr", "emit": { "handler": "fontSample" } },
+    "FontSampleParameter": { "kind": "expr", "paramType": "font", "emit": { "handler": "fontSample" } },
+    "VertexColor": { "kind": "expr", "emit": { "handler": "vertexColor" } },
+
+    "StaticSwitch": { "kind": "select", "cond": "Value", "true": "A", "false": "B" },
+    "StaticSwitchParameter": { "kind": "select", "param": true, "paramType": "bool", "true": "A", "false": "B" },
+
+    "QualitySwitch": { "kind": "choose", "prefer": ["High", "Default"] },
+    "FeatureLevelSwitch": { "kind": "choose", "prefer": ["SM6", "SM5", "Default"] },
+    "ShadingPathSwitch": { "kind": "choose", "prefer": ["Deferred", "Default"] },
+    "RayTracingQualitySwitch": { "kind": "choose", "prefer": ["Normal"] },
+    "ShaderStageSwitch": { "kind": "choose", "prefer": ["PixelShader"] },
+    "ShadingModel": { "kind": "expr", "consumes": ["ShadingModel"], "emit": { "handler": "shadingModel" } },
+    "GetMaterialAttributes": { "kind": "alias" },
+
+    "Reroute": { "kind": "alias" },
+    "NamedRerouteDeclaration": { "kind": "alias" },
+    "NamedRerouteUsage": { "kind": "alias" },
+    "VertexInterpolator": { "kind": "alias" },
+
+    "TextureObjectParameter": { "extends": "TextureSampleParameter2D" },
+    "TextureObject": { "extends": "TextureSample" },
+
+    "MakeMaterialAttributes": {
+      "kind": "expr",
+      "attributes": {
+        "BaseColor": "baseColor", "Metallic": "metallic", "Specular": "specular", "Roughness": "roughness",
+        "EmissiveColor": "emissive", "Opacity": "opacity", "OpacityMask": "opacity", "Normal": "normal",
+        "AmbientOcclusion": "occlusion", "Anisotropy": "anisotropy", "Tangent": "anisotropyTangent",
+        "ClearCoat": "clearCoat", "ClearCoatRoughness": "clearCoatRoughness", "ShadingModel": "shadingModel",
+        "SubsurfaceColor": "sheenColor"
+      }
+    },
+    "BreakMaterialAttributes": { "extends": "MakeMaterialAttributes" },
+
+    "MaterialFunctionCall": { "kind": "call" },
+    "Custom": { "kind": "custom" },
+    "FunctionInput": { "kind": "io" },
+    "FunctionOutput": { "kind": "output" },
+    "ClearCoatNormalCustomOutput": { "kind": "output", "root": "ClearCoatNormal" },
+    "BentNormalCustomOutput": { "kind": "output", "root": "BentNormal" },
+
+    "FirstPersonOutput": { "kind": "output", "ignored": "No first-person rendering; the sink is dropped." },
+    "IsFirstPerson": { "kind": "literal", "value": false, "reason": "No first-person rendering; always false." },
+    "Substrate*":{ "kind": "unsupported", "reason": "No Substrate equivalent." },
+    "RuntimeVirtualTexture*": { "kind": "unsupported", "reason": "No runtime virtual texture equivalent." },
+    "VolumetricCloud*": { "kind": "unsupported", "reason": "No volumetric cloud material equivalent." },
+    "SkyAtmosphere*": { "kind": "unsupported", "reason": "No sky atmosphere material equivalent." },
+    "MeshPaintTexture*": { "kind": "unsupported", "reason": "No mesh paint equivalent." },
+    "VolumetricAdvancedMaterialInput": { "kind": "builtin", "consumes": [], "emit": { "handler": "volumetricAdvancedInput" } },
+    "VolumetricAdvancedMaterialOutput": { "kind": "output", "consumes": ["MultiScatteringApproximationOctaveCount", "PerSamplePhaseEvaluation", "bClampMultiScatteringContribution", "bGrayScaleMaterial", "bGroundContribution", "bRayMarchVolumeShadow", "bOverrideAmbientOcclusion"], "supportedValues": { "MultiScatteringApproximationOctaveCount": [0, 1, 2], "bClampMultiScatteringContribution": [true], "bGrayScaleMaterial": [false], "bGroundContribution": [false], "bRayMarchVolumeShadow": [true], "bOverrideAmbientOcclusion": [false] } },
+    "AbsorptionMediumMaterialOutput": { "kind": "unsupported", "reason": "No Substrate equivalent." },
+    "SubsurfaceMediumMaterialOutput": { "kind": "unsupported", "reason": "No Substrate equivalent." },
+    "LandscapeVisibilityMask": { "kind": "unsupported", "reason": "No landscape material equivalent." },
+    "DecalColor": { "kind": "unsupported", "reason": "No decal material equivalent." },
+    "DecalDerivative": { "kind": "unsupported", "reason": "No decal material equivalent." },
+    "DecalLifetimeOpacity": { "kind": "unsupported", "reason": "No decal material equivalent." },
+    "SkyLightEnvMapSample": { "kind": "unsupported", "reason": "No sky light environment map sampling equivalent." },
+    "FontSignedDistance": { "kind": "unsupported", "reason": "No font signed distance material equivalent." },
+    "NaniteReplace": { "kind": "unsupported", "reason": "No Nanite equivalent." },
+    "GIReplace": { "kind": "unsupported", "reason": "No GI replacement equivalent." },
+    "LightmassReplace": { "kind": "unsupported", "reason": "No static lightmap equivalent." },
+    "MaterialProxyReplace": { "kind": "unsupported", "reason": "No material proxy equivalent." },
+    "ShadowReplace": { "kind": "unsupported", "reason": "No shadow pass replacement equivalent." }
+  }
+}

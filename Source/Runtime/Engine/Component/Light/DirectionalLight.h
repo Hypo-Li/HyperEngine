@@ -1,12 +1,13 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Light.h"
 
-#include <RenderBase/ProxyHandle.h>
-#include <Renderer/DirectionalLightProxy.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
+#include <Renderer/Proxy/Light/DirectionalLightProxy.h>
 
 namespace hyp
 {
-    class DirectionalLight : public Light
+    class HYP_API DirectionalLight : public Light
     {
         REFLECT_CLASS(DirectionalLight)
     public:
@@ -112,6 +113,13 @@ namespace hyp
             return mShadowFilterQuality;
         }
 
+        void setShadowCasterMinScreenRadius(float shadowCasterMinScreenRadius);
+
+        float getShadowCasterMinScreenRadius() const noexcept
+        {
+            return mShadowCasterMinScreenRadius;
+        }
+
     protected:
         void applyLightIntensity() override;
 
@@ -128,6 +136,7 @@ namespace hyp
         float mSlopeBias = 0.5f;
         float mCascadeBiasDistribution = 1.0f;
         ShadowFilterQuality mShadowFilterQuality = ShadowFilterQuality::PCF_5x5;
+        float mShadowCasterMinScreenRadius = 0.0f;
 
         bool mAffectAtmosphere = true;
         uint32_t mAtmosphereSunLightIndex = 0;
@@ -135,5 +144,7 @@ namespace hyp
         DirectionalLightProxyHandle mProxyHandle;
     };
 
-    template <> Type* Reflection::createType<DirectionalLight>();
+    template <> HYP_API Type* Reflection::createType<ShadowFilterQuality>();
+
+    template <> HYP_API Type* Reflection::createType<DirectionalLight>();
 }

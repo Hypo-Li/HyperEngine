@@ -36,9 +36,11 @@ namespace hyp::rhi
         result.shaderInt64 = resolve("shaderInt64", supported.shaderInt64, requirements.shaderInt64);
         result.shaderFloat64 = resolve("shaderFloat64", supported.shaderFloat64, requirements.shaderFloat64);
         result.shaderAtomics = resolve("shaderAtomics", supported.shaderAtomics, requirements.shaderAtomics);
+        result.shaderBufferInt64Atomics = resolve("shaderBufferInt64Atomics", supported.shaderBufferInt64Atomics, requirements.shaderBufferInt64Atomics);
         result.shaderFloatAtomics = resolve("shaderFloatAtomics", supported.shaderFloatAtomics, requirements.shaderFloatAtomics);
         result.subgroup = resolve("subgroup", supported.subgroup, requirements.subgroup);
         result.computeShaderDerivatives = resolve("computeShaderDerivatives", supported.computeShaderDerivatives, requirements.computeShaderDerivatives);
+        result.primitiveId = resolve("primitiveId", supported.primitiveId, requirements.primitiveId);
 
         // Texture
         result.depth32FloatStencil8 = resolve("depth32FloatStencil8", supported.depth32FloatStencil8, requirements.depth32FloatStencil8);
@@ -49,10 +51,13 @@ namespace hyp::rhi
         // Draw Call
         result.indirectFirstInstance = resolve("indirectFirstInstance", supported.indirectFirstInstance, requirements.indirectFirstInstance);
 
+        result.timestampQuery = resolve("timestampQuery", supported.timestampQuery, requirements.timestampQuery);
+
         // Modern Techniques
         result.bindless = resolve("bindless", supported.bindless, requirements.bindless);
         result.rayTracing = resolve("rayTracing", supported.rayTracing, requirements.rayTracing);
         result.variableRateShading = resolve("variableRateShading", supported.variableRateShading, requirements.variableRateShading);
+        result.meshShader = resolve("meshShader", supported.meshShader, requirements.meshShader);
 
         return result;
     }

@@ -8,12 +8,16 @@
 #include "ShaderModule.h"
 #include "Swapchain.h"
 #include "Fence.h"
+#include "QueryPool.h"
 #include "CommandList.h"
 #include "RenderPassCache.h"
 #include "PipelineCache.h"
 
 #include <Core/Common/LogSystem.h>
 #include <Core/Common/Hash.h>
+#include <Core/Common/Timer.h>
+
+#include <array>
 
 #include <algorithm>
 #include <cassert>
@@ -99,7 +103,11 @@ namespace hyp::vk
         return commandPool;
     }
 
-    static DeviceDispatch createDeviceDispatch(uint32_t apiVersion, FeatureSupport& features)
+    static DeviceDispatch createDeviceDispatch(
+        uint32_t apiVersion,
+        rhi::FeatureSupport& rhiFeatures,
+        FeatureSupport& features
+    )
     {
         DeviceDispatch dispatch;
 
@@ -170,6 +178,26 @@ namespace hyp::vk
             }
         }
 
+        if (features.calibratedTimestamps)
+        {
+            dispatch.getCalibratedTimestamps = vkGetCalibratedTimestampsEXT;
+            if (!dispatch.getCalibratedTimestamps)
+            {
+                LOG_ERROR("Calibrated timestamps was enabled, but vkGetCalibratedTimestampsEXT is unavailable; disabling it");
+                features.calibratedTimestamps = false;
+            }
+        }
+
+        if (rhiFeatures.meshShader)
+        {
+            dispatch.cmdDrawMeshTasksIndirect = vkCmdDrawMeshTasksIndirectEXT;
+            if (!dispatch.cmdDrawMeshTasksIndirect)
+            {
+                LOG_ERROR("Mesh shader was enabled, but vkCmdDrawMeshTasksIndirectEXT is unavailable; disabling it");
+                rhiFeatures.meshShader = false;
+            }
+        }
+
         return dispatch;
     }
 
@@ -216,6 +244,7 @@ namespace hyp::vk
         vkRequirements.timelineSemaphore = rhi::FeaturePolicy::Required;
         vkRequirements.separateDepthStencilLayouts = rhi::FeaturePolicy::Required;
         vkRequirements.maintenance1 = rhi::FeaturePolicy::Required;
+        vkRequirements.maintenance2 = rhi::FeaturePolicy::Required;
         vkRequirements.storageBufferStorageClass = rhi::FeaturePolicy::Required;
 #if 1
         vkRequirements.synchronization2 = rhi::FeaturePolicy::Optional;
@@ -225,7 +254,8 @@ namespace hyp::vk
         vkRequirements.synchronization2 = rhi::FeaturePolicy::Ignored;
         vkRequirements.dynamicRendering = rhi::FeaturePolicy::Ignored;
 #endif
-        vkRequirements.lineRasterization = rhi::FeaturePolicy::Optional;        // MASKED 材质分支的 discard 会被 Slang 编译成 SPIR-V 的 OpDemoteToHelperInvocation,
+        vkRequirements.lineRasterization = rhi::FeaturePolicy::Optional;
+        vkRequirements.calibratedTimestamps = rhi::FeaturePolicy::Optional;        // MASKED 材质分支的 discard 会被 Slang 编译成 SPIR-V 的 OpDemoteToHelperInvocation,
         // 没有不用这个指令的退路(见 Features.h 里这个字段的注释), 必须是 Required
         vkRequirements.shaderDemoteToHelperInvocation = rhi::FeaturePolicy::Required;
         mVkFeatures = resolveVkFeatures(supportedVkFeatures, vkRequirements);
@@ -261,12 +291,19 @@ namespace hyp::vk
             LOG_ERROR("Failed to create vulkan device");
         }
         volkLoadDevice(mDevice);
-        mDispatch = createDeviceDispatch(mApiVersion, mVkFeatures);
+        mDispatch = createDeviceDispatch(mApiVersion, mFeatures, mVkFeatures);
 
         // Create Command Pools
         vkGetDeviceQueue(mDevice, mGraphicsQueueInfo.familyIndex, 0, &mGraphicsQueueInfo.queue);
         mGraphicsQueueInfo.queueIndex = 0;
         mGraphicsCommandPool = createCommandPool(mDevice, mGraphicsQueueInfo.familyIndex);
+
+        uint32_t queueFamilyCount = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(mPhysicalDevice, &queueFamilyCount, nullptr);
+        std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
+        vkGetPhysicalDeviceQueueFamilyProperties(mPhysicalDevice, &queueFamilyCount, queueFamilies.data());
+        mTimestampInfo.periodNs = properties.limits.timestampPeriod;
+        mTimestampInfo.validBits = queueFamilies[mGraphicsQueueInfo.familyIndex].timestampValidBits;
 
         if (mComputeQueueInfo.familyIndex == ~0u)
         {
@@ -325,38 +362,88 @@ namespace hyp::vk
         vkDestroyDevice(mDevice, nullptr);
     }
 
+    PFN_vkVoidFunction Device::getVulkanInstanceProcAddress(const char* name) const noexcept
+    {
+        return vkGetInstanceProcAddr(mInstance, name);
+    }
+
+    PFN_vkVoidFunction Device::getVulkanDeviceProcAddress(const char* name) const noexcept
+    {
+        return vkGetDeviceProcAddr(mDevice, name);
+    }
+
     void Device::waitIdle() const
     {
         vkDeviceWaitIdle(mDevice);
     }
 
-    TRef<rhi::Buffer> Device::createBufferImpl(const rhi::BufferDesc& desc, rhi::MemoryType memoryType) const
+    rhi::DeviceMemoryStats Device::getMemoryStats() const
+    {
+        const VkPhysicalDeviceMemoryProperties* memoryProperties = nullptr;
+        vmaGetMemoryProperties(mAllocator, &memoryProperties);
+
+        VmaTotalStatistics totalStatistics;
+        vmaCalculateStatistics(mAllocator, &totalStatistics);
+
+        std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets;
+        vmaGetHeapBudgets(mAllocator, budgets.data());
+
+        rhi::DeviceMemoryStats stats;
+        stats.supported = true;
+
+        stats.heaps.resize(memoryProperties->memoryHeapCount);
+        for (uint32_t heapIndex = 0; heapIndex < memoryProperties->memoryHeapCount; ++heapIndex)
+        {
+            rhi::MemoryHeapStats& heap = stats.heaps[heapIndex];
+            heap.budgetBytes = budgets[heapIndex].budget;
+            heap.usageBytes = budgets[heapIndex].usage;
+            heap.deviceLocal = (memoryProperties->memoryHeaps[heapIndex].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0;
+        }
+
+        stats.types.resize(memoryProperties->memoryTypeCount);
+        for (uint32_t typeIndex = 0; typeIndex < memoryProperties->memoryTypeCount; ++typeIndex)
+        {
+            const VkMemoryType& memoryType = memoryProperties->memoryTypes[typeIndex];
+            const VmaStatistics& typeStatistics = totalStatistics.memoryType[typeIndex].statistics;
+            rhi::MemoryTypeStats& type = stats.types[typeIndex];
+            type.heapIndex = memoryType.heapIndex;
+            type.deviceLocal = (memoryType.propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+            type.hostVisible = (memoryType.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+            type.blockCount = typeStatistics.blockCount;
+            type.allocationCount = typeStatistics.allocationCount;
+            type.blockBytes = typeStatistics.blockBytes;
+            type.allocationBytes = typeStatistics.allocationBytes;
+        }
+        return stats;
+    }
+
+    TRefCountPtr<rhi::Buffer> Device::createBufferImpl(const rhi::BufferDesc& desc, rhi::MemoryType memoryType) const
     {
         return new Buffer(*this, desc, memoryType);
     }
 
-    TRef<rhi::Texture> Device::createTextureImpl(const rhi::TextureDesc& desc, rhi::MemoryType memoryType) const
+    TRefCountPtr<rhi::Texture> Device::createTextureImpl(const rhi::TextureDesc& desc, rhi::MemoryType memoryType) const
     {
         return new Texture(*this, desc, memoryType);
     }
 
-    TRef<rhi::Sampler> Device::createSamplerImpl(const rhi::SamplerDesc& desc) const
+    TRefCountPtr<rhi::Sampler> Device::createSamplerImpl(const rhi::SamplerDesc& desc) const
     {
         return new Sampler(*this, desc);
     }
 
-    TRef<rhi::BindGroupLayout> Device::createBindGroupLayout(std::span<const rhi::BindGroupLayoutEntry> entries) const
+    TRefCountPtr<rhi::BindGroupLayout> Device::createBindGroupLayout(std::span<const rhi::BindGroupLayoutEntry> entries) const
     {
         return new BindGroupLayout(*this, entries);
     }
 
-    TRef<rhi::BindGroup> Device::createBindGroup(const rhi::BindGroupLayout& layout) const
+    TRefCountPtr<rhi::BindGroup> Device::createBindGroup(const rhi::BindGroupLayout& layout) const
     {
         auto* vkLayout = static_cast<const BindGroupLayout*>(&layout);
         return new BindGroup(*this, *vkLayout);
     }
 
-    TRef<rhi::ShaderModule> Device::createShaderModule(rhi::ShaderStage stage, std::vector<uint8_t>&& code, rhi::ShaderCodeFormat codeFormat) const
+    TRefCountPtr<rhi::ShaderModule> Device::createShaderModule(rhi::ShaderStage stage, std::vector<uint8_t>&& code, rhi::ShaderCodeFormat codeFormat) const
     {
         if (codeFormat != rhi::ShaderCodeFormat::Spirv)
         {
@@ -366,27 +453,54 @@ namespace hyp::vk
         return new ShaderModule(*this, stage, std::move(code), codeFormat);
     }
 
-    TRef<rhi::PipelineLayout> Device::createPipelineLayout(const rhi::PipelineLayoutDesc& desc) const
+    TRefCountPtr<rhi::PipelineLayout> Device::createPipelineLayout(const rhi::PipelineLayoutDesc& desc) const
     {
         return new PipelineLayout(*this, desc);
     }
 
-    TRef<rhi::Pipeline> Device::createGraphicsPipeline(const rhi::GraphicsPipelineDesc& desc) const
+    TRefCountPtr<rhi::Pipeline> Device::createGraphicsPipeline(const rhi::GraphicsPipelineDesc& desc) const
     {
         return new Pipeline(*this, desc);
     }
 
-    TRef<rhi::Pipeline> Device::createComputePipeline(const rhi::ComputePipelineDesc& desc) const
+    TRefCountPtr<rhi::Pipeline> Device::createComputePipeline(const rhi::ComputePipelineDesc& desc) const
     {
         return new Pipeline(*this, desc);
     }
 
-    TRef<rhi::Fence> Device::createFence() const
+    TRefCountPtr<rhi::Fence> Device::createFence() const
     {
         return new Fence(*this);
     }
 
-    TRef<rhi::CommandList> Device::createCommandList(rhi::QueueType queueType) const
+    TRefCountPtr<rhi::QueryPool> Device::createQueryPool(const rhi::QueryPoolDesc& desc) const
+    {
+        return new QueryPool(*this, desc);
+    }
+
+    bool Device::calibrateTimestamps(uint64_t& outGpuTicks, double& outCpuSeconds) const
+    {
+        if (!mDispatch.getCalibratedTimestamps)
+            return false;
+
+        VkCalibratedTimestampInfoEXT timestampInfo = {};
+        timestampInfo.sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_EXT;
+        timestampInfo.timeDomain = VK_TIME_DOMAIN_DEVICE_EXT;
+
+        uint64_t gpuTicks = 0;
+        uint64_t maxDeviation = 0;
+        // 只查设备时钟域, CPU 时间取调用前后两次读数的中点
+        const double before = Timer::nowSeconds();
+        if (mDispatch.getCalibratedTimestamps(mDevice, 1, &timestampInfo, &gpuTicks, &maxDeviation) != VK_SUCCESS)
+            return false;
+        const double after = Timer::nowSeconds();
+
+        outGpuTicks = gpuTicks;
+        outCpuSeconds = (before + after) * 0.5;
+        return true;
+    }
+
+    TRefCountPtr<rhi::CommandList> Device::createCommandList(rhi::QueueType queueType) const
     {
         VkCommandPool commandPool = VK_NULL_HANDLE;
         switch (queueType)
@@ -486,6 +600,10 @@ namespace hyp::vk
             break;
         }
         VkResult submitResult = vkQueueSubmit(queue, 1, &submitInfo, VK_NULL_HANDLE);
+        if (submitResult != VK_SUCCESS)
+        {
+            LOG_ERROR("vkQueueSubmit failed");
+        }
         assert(submitResult == VK_SUCCESS);
     }
 

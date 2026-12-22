@@ -20,14 +20,23 @@ struct VisualizationShapePushConstants
 [[vk::push_constant]]
 VisualizationShapePushConstants kPushConstants;
 
-struct VaryingsLine
+#if VISUALIZATION_PICK
+// 片元入口要把 flat 成员单独声明成参数, 原因见 Material/Opaque.slang 里同名位置的注释
+struct LineVertexOutput
+{
+    float4 svPosition : SV_Position;
+    nointerpolation uint pickId : TEXCOORD0;
+};
+#else
+struct LineVertexOutput
 {
     float4 svPosition : SV_Position;
     float4 color : COLOR0;
 };
+#endif
 
 [shader("vertex")]
-VaryingsLine VertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
+LineVertexOutput VertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 {
     VisualizationLineInstance instance = gInstances[kPushConstants.offset + instanceId];
     WorldCoord endpoint = vertexId == 0 ? instance.start : instance.end;
@@ -35,18 +44,30 @@ VaryingsLine VertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_Instan
     float3 relativePos = calculateRelativeWorldPosition(endpoint, uViewData.cameraOrigin);
     float3 positionVS = mul(relativePos, uViewData.worldToViewRot);
 
-    VaryingsLine output;
+    LineVertexOutput output;
     // 用不带 TAA 抖动的矩阵, 见 Icon.slang 里同样的注释
     output.svPosition = mul(float4(positionVS, 1), uViewData.viewToClipUnjittered);
     // ignoreDepth: 见 Icon.slang 里同名字段的注释, 排序发生在 CPU 侧 build()
     if (instance.ignoreDepth != 0)
         output.svPosition.z = output.svPosition.w;
+#if VISUALIZATION_PICK
+    output.pickId = instance.pickId;
+#else
     output.color = instance.color;
+#endif
     return output;
 }
 
+#if VISUALIZATION_PICK
 [shader("fragment")]
-float4 FragmentMain(VaryingsLine input) : SV_Target
+uint FragmentMain(nointerpolation uint pickId : TEXCOORD0) : SV_Target
+{
+    return pickId;
+}
+#else
+[shader("fragment")]
+float4 FragmentMain(LineVertexOutput input) : SV_Target
 {
     return input.color;
 }
+#endif

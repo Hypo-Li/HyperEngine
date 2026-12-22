@@ -1,17 +1,17 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../../Framework/Component.h"
 #include "../../Framework/Transform.h"
 #include "../../Texture/RenderTarget.h"
-#include "../../Texture/Texture3D.h"
 
 #include <Core/Math/Vector.h>
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 #include <Renderer/RendererDefines.h>
-#include <Renderer/PostProcessSettings.h>
+#include <Renderer/PostProcess/PostProcessSettings.h>
 
 namespace hyp
 {
-    class Camera : public Component, public ITransformListener
+    class HYP_API Camera : public Component, public ITransformListener
     {
         REFLECT_CLASS(Camera)
     public:
@@ -81,6 +81,13 @@ namespace hyp
             return mCullingMask;
         }
 
+        void setMinScreenRadius(float newRadius);
+
+        float getMinScreenRadius() const noexcept
+        {
+            return mMinScreenRadius;
+        }
+
         void setPriority(int newPriority) noexcept;
 
         int getPriority() const noexcept
@@ -101,8 +108,10 @@ namespace hyp
 
         RenderTarget* getRenderTarget() const noexcept
         {
-            return mRenderTarget.get();
+            return mRenderTarget;
         }
+
+        void visitObjectReferences(ObjectReferenceVisitor& visitor) const override;
 
         PostProcessSettings& getPostProcessSettings() noexcept
         {
@@ -135,14 +144,15 @@ namespace hyp
         float4 mOutputRect = float4(0.0f, 0.0f, 1.0f, 1.0f);
 
         uint32_t mCullingMask = ~0u;
+        float mMinScreenRadius = 0.0f;
         int mPriority = 0;
 
-        TRef<RenderTarget> mRenderTarget;
+        RenderTarget* mRenderTarget = nullptr;
 
         PostProcessSettings mPostProcessSettings;
 
         CameraProxyHandle mProxyHandle;
     };
 
-    template <> Type* Reflection::createType<Camera>();
+    template <> HYP_API Type* Reflection::createType<Camera>();
 }

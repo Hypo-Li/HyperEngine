@@ -1,4 +1,5 @@
-#include "QuadManager.h"
+#include <Renderer/QuadManager.h>
+#include <Renderer/RendererContext.h>
 #include <RenderBase/RenderBackend.h>
 
 #include <algorithm>
@@ -16,7 +17,7 @@ namespace hyp
         return VertexLayout(VertexLayoutType::Quad, mask);
     }
 
-    QuadManager::QuadManager(RenderBackend& renderBackend, uint32_t elementCapacity, uint32_t instanceCapacity)
+    QuadManager::QuadManager(RenderBackend& renderBackend, uint32_t elementCapacity, uint32_t instanceCapacity, std::span<const rhi::Buffer* const> sceneBuffers)
         : mRenderBackend(renderBackend)
         , mElementTable(renderBackend, elementCapacity, "QuadManager.ElementBuffer")
         , mInstanceCapacity(instanceCapacity)
@@ -28,19 +29,32 @@ namespace hyp
         instanceBufferDesc.usage = rhi::BufferUsage::Storage | rhi::BufferUsage::Transfer_Dst;
         mInstanceDataBuffer = device.createBuffer(instanceBufferDesc, rhi::MemoryType::Gpu_Only);
         mInstanceDataBuffer->setDebugName("QuadManager.InstanceDataBuffer");
+
+        mBindGroup = device.createBindGroup(
+            *RendererContext::createQuadBindGroupLayout(renderBackend.getBindGroupLayoutCache())
+        );
+        RendererContext::writeVertexLayoutBuffers(*mBindGroup, getBuffers(sceneBuffers));
     }
 
     QuadManager::~QuadManager()
     {
-        // 场景可能在运行中途被销毁, GPU 上可能还有飞行中的渲染指令在读这块 buffer,
-        // 延迟 kMaxFramesInFlight 帧再真正销毁, 照抄 SkinningManager::~SkinningManager()
+        // 场景可能在运行中途被销毁, GPU 上可能还有飞行中的渲染指令在读这块 buffer 和绑定组,
+        // 延迟 kMaxFramesInFlight 帧再真正销毁
         mRenderBackend.getDeferredTaskQueue().push(
-            [instanceDataBuffer = std::move(mInstanceDataBuffer)]() mutable
+            [instanceDataBuffer = std::move(mInstanceDataBuffer),
+            bindGroup = std::move(mBindGroup)]() mutable
             {
+                bindGroup = nullptr;
                 instanceDataBuffer = nullptr;
             },
             kMaxFramesInFlight
         );
+    }
+
+    std::vector<const rhi::Buffer*> QuadManager::getBuffers(std::span<const rhi::Buffer* const> sceneBuffers) const
+    {
+        const rhi::Buffer* const layoutBuffers[] = { mElementTable.getBuffer(), mInstanceDataBuffer.get() };
+        return RendererContext::makeVertexLayoutBuffers(sceneBuffers, layoutBuffers);
     }
 
     std::optional<uint32_t> QuadManager::allocateElementRange(uint32_t elementCount)

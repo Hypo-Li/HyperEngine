@@ -21,7 +21,7 @@ Texture2D<float> ResolvedSpecularIndirectDepth;
 Texture2D<float> RayDepth;
 
 [[vk::binding(3, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(4, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -31,6 +31,8 @@ Texture2D<float4> GbufferCImage;
 
 [[vk::binding(6, 2)]]
 Texture2D<float4> GbufferDImage;
+[[vk::binding(15, 2)]]
+Texture2D<uint> GbufferEImage;
 
 [[vk::binding(7, 2)]]
 [UnfilterableFloat]
@@ -204,16 +206,17 @@ void ComputeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
     float rayDepth = RayDepth[pixel];
     float minRayHitT = ResolvedSpecularIndirectDepth[pixel];
 
-    uint2 gbufferA = GbufferAImage[pixel];
+    float4 gbufferA = GbufferAImage[pixel];
     float4 gbufferB = GbufferBImage[pixel];
     float4 gbufferC = GbufferCImage[pixel];
     float4 gbufferD = GbufferDImage[pixel];
+    uint gbufferE = GbufferEImage[pixel];
 
     float2 screenUV = (float2(pixel) + 0.5) * uViewData.resolution.zw;
     float3 currentViewPosition = reflectionViewPositionAtDepth(screenUV, rayDepth, uViewData);
     float3 viewDirWS = mul(uViewData.worldToViewRot, normalize(-currentViewPosition));
 
-    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, viewDirWS);
+    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, gbufferE, viewDirWS);
     bool isClearCoat = sp.shadingModel == ShadingModel::Clear_Coat;
     float topLayerRoughness = isClearCoat ? sp.clearCoatRoughness : sp.roughness;
     float3 topLayerNormalWS = isClearCoat ? sp.clearCoatNormalWS : sp.normalWS;

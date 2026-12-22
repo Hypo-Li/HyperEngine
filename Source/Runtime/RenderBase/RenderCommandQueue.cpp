@@ -1,4 +1,4 @@
-#include "RenderCommandQueue.h"
+#include <RenderBase/RenderCommandQueue.h>
 
 namespace hyp
 {
@@ -73,7 +73,12 @@ namespace hyp
 
                 void* cmdPos = &mBuffer[tail + kHeaderSize];
                 IRenderCommand* renderCmd = reinterpret_cast<IRenderCommand*>(cmdPos);
+                const bool timed = context.isTimingCapture();
+                if (timed)
+                    context.getCommandTimer().start();
                 renderCmd->execute(context);
+                if (timed || context.isTimingCapture())
+                    context.getCommandTimer().stop();
                 std::destroy_at(renderCmd);
 
                 tail += hdr->size;

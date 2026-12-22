@@ -57,6 +57,47 @@ namespace hyp
         return -1;
     }
 
+    void Skeleton::removeSocket(uint32_t index)
+    {
+        assert(index < mSockets.size());
+        mSockets.erase(mSockets.begin() + index);
+    }
+
+    bool Skeleton::setSocketName(uint32_t index, HString name)
+    {
+        assert(index < mSockets.size());
+        if (name.toStringView().empty())
+            return false;
+
+        int32_t existing = findSocketIndex(name);
+        if (existing >= 0 && static_cast<uint32_t>(existing) != index)
+            return false;
+
+        mSockets[index].name = name;
+        return true;
+    }
+
+    void Skeleton::setSocketLocalPosition(uint32_t index, float3 position)
+    {
+        assert(index < mSockets.size());
+        mSockets[index].localPosition = position;
+        resolveSocket(mSockets[index]);
+    }
+
+    void Skeleton::setSocketLocalRotation(uint32_t index, Quaternion rotation)
+    {
+        assert(index < mSockets.size());
+        mSockets[index].localRotation = rotation;
+        resolveSocket(mSockets[index]);
+    }
+
+    void Skeleton::setSocketLocalScale(uint32_t index, float3 scale)
+    {
+        assert(index < mSockets.size());
+        mSockets[index].localScale = scale;
+        resolveSocket(mSockets[index]);
+    }
+
     void Skeleton::resolveSocket(Socket& socket) const noexcept
     {
         socket.boneIndex = findBoneIndex(socket.boneName);

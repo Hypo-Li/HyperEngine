@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <cstdint>
 #include <string_view>
 #include <Core/Reflection/Reflection.h>
@@ -16,9 +17,9 @@ namespace hyp
         }
     };
 
-    template <> Type* Reflection::createType<uint128_t>();
+    template <> HYP_API Type* Reflection::createType<uint128_t>();
 
-    class Hash
+    class HYP_API Hash
     {
     public:
         enum class Algorithm32

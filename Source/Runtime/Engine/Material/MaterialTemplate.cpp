@@ -2,15 +2,23 @@
 #include "MaterialInstance.h"
 
 #include "../Context.h"
+#include <Core/Common/Hash.h>
 #include <RenderBase/RenderFrontend.h>
-#include <RenderBase/MaterialProxy.h>
+#include <RenderBase/Proxy/MaterialProxy.h>
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
+#include <span>
 #include <utility>
 
 namespace hyp
 {
+    static HString getAlphaCutoffParameterName()
+    {
+        return "BuiltinAlphaCutoff"_hs;
+    }
+
     // 边界匹配, 避免命中 "wrappedTime" 这类子串
     static bool containsIdentifier(const std::string& source, std::string_view identifier) noexcept
     {
@@ -34,6 +42,16 @@ namespace hyp
         return false;
     }
 
+    static bool vertexPositionOffsetVariesAcrossFrames(const std::string& source) noexcept
+    {
+        for (std::string_view identifier : { "time", "objectToWorld", "positionRWS", "positionWS" })
+        {
+            if (containsIdentifier(source, identifier))
+                return true;
+        }
+        return false;
+    }
+
     REGISTER_CLASS(MaterialTemplate)
 
     MaterialTemplate::MaterialTemplate() :
@@ -43,31 +61,58 @@ namespace hyp
     {
     }
 
-    MaterialTemplate::~MaterialTemplate()
-    {
-        unrefMaterialShader();
+    MaterialTemplate::~MaterialTemplate() = default;
 
-        for (const TRef<MaterialFunctionLibrary>& library : mMaterialFunctionLibraries)
-            library.get()->unregisterDependent(this);
+    void MaterialTemplate::preDestroy()
+    {
+        for (MaterialInstance* instance : mInstances)
+            if (instance && instance->mTemplate == this)
+                instance->mTemplate = nullptr;
+        mInstances.clear();
+
+        releaseMaterialShader();
+
+        for (MaterialFunctionLibrary* const& library : mMaterialFunctionLibraries)
+            if (library) library->unregisterDependent(this);
+        mMaterialFunctionLibraries.clear();
+        mResourceObserver.sync({});
+        Material::preDestroy();
     }
 
     void MaterialTemplate::setMaterialDomain(MaterialDomain materialDomain) noexcept
     {
         mMaterialDomain = materialDomain;
         mDirtyFlags |= DirtyFlags::Pipeline;
-        mShaderHandleDirty = true;
+    }
+
+    void MaterialTemplate::setMaterialUsage(MaterialUsage materialUsage) noexcept
+    {
+        mMaterialUsage = materialUsage;
+        mDirtyFlags |= DirtyFlags::Pipeline;
     }
 
     void MaterialTemplate::setBlendMode(BlendMode blendMode) noexcept
     {
+        if (mBlendMode == blendMode)
+            return;
+        if ((mBlendMode == BlendMode::Masked) != (blendMode == BlendMode::Masked))
+            mDirtyFlags |= DirtyFlags::Shader;
         mBlendMode = blendMode;
         mDirtyFlags |= DirtyFlags::Pipeline;
     }
 
     void MaterialTemplate::setAlphaCutoff(float alphaCutoff) noexcept
     {
+        if (mAlphaCutoff == alphaCutoff)
+            return;
         mAlphaCutoff = alphaCutoff;
-        mDirtyFlags |= DirtyFlags::Parameters;
+        mDirtyFlags |= DirtyFlags::AlphaCutoff;
+    }
+
+    void MaterialTemplate::setDitherOpacityMask(bool ditherOpacityMask) noexcept
+    {
+        mDitherOpacityMask = ditherOpacityMask;
+        mDirtyFlags |= DirtyFlags::Pipeline;
     }
 
     void MaterialTemplate::setShadingModel(ShadingModel shadingModel) noexcept
@@ -78,7 +123,7 @@ namespace hyp
 
     bool MaterialTemplate::addParameter(HString name, const MaterialParameterValue& defaultValue, HString group)
     {
-        if (getParameterIndex(name) < mParameters.size())
+        if (name == getAlphaCutoffParameterName() || getParameterIndex(name) < mParameters.size())
             return false;
 
         MaterialParameter& parameter = mParameters.emplace_back();
@@ -86,8 +131,7 @@ namespace hyp
         parameter.value = defaultValue;
         parameter.group = group;
 
-        mDirtyFlags |= DirtyFlags::Pipeline;
-        mShaderHandleDirty = true;
+        mDirtyFlags |= DirtyFlags::Pipeline | DirtyFlags::Shader;
         return true;
     }
 
@@ -122,21 +166,11 @@ namespace hyp
         return true;
     }
 
-    bool MaterialTemplate::setParameterDefaultValue(HString name, const MaterialParameterValue& newDefaultValue)
-    {
-        return setParameterDefaultValue(getParameterIndex(name), newDefaultValue);
-    }
-
     std::optional<MaterialParameterValue> MaterialTemplate::getParameterDefaultValue(uint32_t index) const noexcept
     {
         if (index < mParameters.size())
             return mParameters[index].value;
         return std::nullopt;
-    }
-
-    std::optional<MaterialParameterValue> MaterialTemplate::getParameterDefaultValue(HString name) const noexcept
-    {
-        return getParameterDefaultValue(getParameterIndex(name));
     }
 
     void MaterialTemplate::removeParameter(uint32_t index)
@@ -145,13 +179,7 @@ namespace hyp
             return;
 
         mParameters.erase(mParameters.begin() + index);
-        mDirtyFlags |= DirtyFlags::Pipeline;
-        mShaderHandleDirty = true;
-    }
-
-    void MaterialTemplate::removeParameter(HString name)
-    {
-        removeParameter(getParameterIndex(name));
+        mDirtyFlags |= DirtyFlags::Pipeline | DirtyFlags::Shader;
     }
 
     bool MaterialTemplate::swapParameters(uint32_t indexA, uint32_t indexB) noexcept
@@ -162,17 +190,16 @@ namespace hyp
             return true;
 
         std::swap(mParameters[indexA], mParameters[indexB]);
-        mDirtyFlags |= DirtyFlags::Pipeline;
-        mShaderHandleDirty = true;
+        mDirtyFlags |= DirtyFlags::Pipeline | DirtyFlags::Shader;
         return true;
     }
 
     bool MaterialTemplate::addParameterGroup(HString name) noexcept
     {
-        // "Common" 是空字符串(未分组参数)在编辑器里显示用的隐式组名, 不是一个真实存在于
+        // "Global" 是空字符串(未分组参数)在编辑器里显示用的隐式组名, 不是一个真实存在于
         // mParameterGroups 里的条目——允许用户另建一个真的叫这个名字的组, 会跟那个隐式桶
         // 显示重名、混淆哪些参数究竟属于哪一个。
-        if (name.empty() || name == HString("Common"))
+        if (name.empty() || name == HString("Global"))
             return false;
         auto it = std::find(mParameterGroups.begin(), mParameterGroups.end(), name);
         if (it != mParameterGroups.end())
@@ -186,7 +213,7 @@ namespace hyp
     {
         std::erase(mParameterGroups, name);
 
-        // 显式清空引用这个组的参数, 不能指望"字符串不匹配任何现存组就归 Common"这条隐式规则
+        // 显式清空引用这个组的参数, 不能指望"字符串不匹配任何现存组就归 Global"这条隐式规则
         // 兜底——如果之后又新建一个同名组, 那些参数会被悄悄"收编"回去, 不是用户删组时预期的
         // 行为。
         for (MaterialParameter& parameter : mParameters)
@@ -198,7 +225,7 @@ namespace hyp
 
     bool MaterialTemplate::renameParameterGroup(HString oldName, HString newName) noexcept
     {
-        if (newName.empty() || newName == HString("Common"))
+        if (newName.empty() || newName == HString("Global"))
             return false;
         auto it = std::find(mParameterGroups.begin(), mParameterGroups.end(), oldName);
         if (it == mParameterGroups.end())
@@ -238,15 +265,14 @@ namespace hyp
 
     bool MaterialTemplate::addPrivateTextureValue(HString name, MaterialParameterValue value)
     {
-        if (getParameterIndex(name) < mParameters.size() || getPrivateTextureIndex(name) < mPrivateTextures.size())
+        if (name == getAlphaCutoffParameterName() || getParameterIndex(name) < mParameters.size() || getPrivateTextureIndex(name) < mPrivateTextures.size())
             return false;
 
         MaterialParameter& texture = mPrivateTextures.emplace_back();
         texture.name = name;
         texture.value = value;
 
-        mDirtyFlags |= DirtyFlags::Pipeline;
-        mShaderHandleDirty = true;
+        mDirtyFlags |= DirtyFlags::Pipeline | DirtyFlags::Shader;
         return true;
     }
 
@@ -298,8 +324,7 @@ namespace hyp
             return;
 
         mPrivateTextures.erase(mPrivateTextures.begin() + index);
-        mDirtyFlags |= DirtyFlags::Pipeline;
-        mShaderHandleDirty = true;
+        mDirtyFlags |= DirtyFlags::Pipeline | DirtyFlags::Shader;
     }
 
     void MaterialTemplate::removePrivateTexture(HString name)
@@ -320,9 +345,11 @@ namespace hyp
 
     void MaterialTemplate::setMaterialSource(std::string materialSource) noexcept
     {
+        if (mMaterialSource == materialSource)
+            return;
+
         mMaterialSource = std::move(materialSource);
-        mDirtyFlags |= DirtyFlags::Pipeline;
-        mShaderHandleDirty = true;
+        mDirtyFlags |= DirtyFlags::Pipeline | DirtyFlags::Shader;
     }
 
     bool MaterialTemplate::canAddMaterialFunctionLibrary(const MaterialFunctionLibrary* library) const noexcept
@@ -339,8 +366,7 @@ namespace hyp
 
         mMaterialFunctionLibraries.emplace_back(library);
         library->registerDependent(this);
-        mDirtyFlags |= DirtyFlags::Pipeline;
-        mShaderHandleDirty = true;
+        mDirtyFlags |= DirtyFlags::Pipeline | DirtyFlags::Shader;
         return true;
     }
 
@@ -352,22 +378,22 @@ namespace hyp
 
         library->unregisterDependent(this);
         mMaterialFunctionLibraries.erase(it);
-        mDirtyFlags |= DirtyFlags::Pipeline;
-        mShaderHandleDirty = true;
+        mDirtyFlags |= DirtyFlags::Pipeline | DirtyFlags::Shader;
     }
 
     void MaterialTemplate::onFunctionLibraryUpdated()
     {
-        mDirtyFlags |= DirtyFlags::Pipeline;
-        mShaderHandleDirty = true;
+        mDirtyFlags |= DirtyFlags::Pipeline | DirtyFlags::Shader;
         apply();
     }
 
     void MaterialTemplate::setVertexPositionOffsetSource(std::string vertexPositionOffsetSource) noexcept
     {
+        if (mVertexPositionOffsetSource == vertexPositionOffsetSource)
+            return;
+
         mVertexPositionOffsetSource = std::move(vertexPositionOffsetSource);
-        mDirtyFlags |= DirtyFlags::Pipeline;
-        mShaderHandleDirty = true;
+        mDirtyFlags |= DirtyFlags::Pipeline | DirtyFlags::Shader;
     }
 
     void MaterialTemplate::setDoubleSided(bool doubleSided) noexcept
@@ -388,30 +414,49 @@ namespace hyp
         mDirtyFlags |= DirtyFlags::Pipeline;
     }
 
+    void MaterialTemplate::setDecalWriteFlags(DecalWriteFlags flags) noexcept
+    {
+        mDecalWriteFlags = flags;
+        mDirtyFlags |= DirtyFlags::Pipeline;
+    }
+
+    void MaterialTemplate::setDerivativeMode(DerivativeMode derivativeMode) noexcept
+    {
+        mDerivativeMode = derivativeMode;
+        mDirtyFlags |= DirtyFlags::Pipeline;
+    }
+
+    std::optional<bool> MaterialTemplate::requiresImplicitDerivatives() const noexcept
+    {
+        if (mDerivativeMode != DerivativeMode::Automatic)
+            return mDerivativeMode == DerivativeMode::Implicit;
+
+        if (mMaterialUsage == MaterialUsage::Globe)
+            return true;
+
+        if (mMaterialDomain != MaterialDomain::Surface || (mBlendMode != BlendMode::Opaque && mBlendMode != BlendMode::Masked))
+            return true;
+
+        return mUsesImplicitDerivatives;
+    }
+
     void MaterialTemplate::apply()
     {
         if (mDirtyFlags == DirtyFlags::None)
             return;
 
-        syncResourceObserver();
+        if (mDirtyFlags != DirtyFlags::AlphaCutoff)
+            syncResourceObserver();
 
-        if (enumHasAllFlags(mDirtyFlags, DirtyFlags::Pipeline))
+        // 实例读的是这份句柄, 所以释放与模板自己有没有 MaterialProxy 无关
+        if (enumHasAnyFlags(mDirtyFlags, DirtyFlags::Shader))
+            releaseMaterialShader();
+
+        if (enumHasAnyFlags(mDirtyFlags, DirtyFlags::Pipeline | DirtyFlags::Shader))
         {
-            mIsTimeDependent = containsIdentifier(mVertexPositionOffsetSource, "time");
+            mUsesImplicitDerivatives.reset();
+            mIsTimeDependent = vertexPositionOffsetVariesAcrossFrames(mVertexPositionOffsetSource);
 
-            // 不能靠"模板自己有没有 MaterialProxy"来决定要不要让 mShaderHandle 失效——
-            // MaterialInstance::updateMaterialProxy() 里的 mTemplate->getOrCreateMaterialShader()
-            // 读的就是这份 handle, 它依赖的是"这个 handle 是不是还对应着编辑前的旧 shader",
-            // 跟模板本身是否被直接绑到某个 Mesh 上(即模板自己是否有 MaterialProxy)完全无关——
-            // 模板可能只是被若干 MaterialInstance 派生使用, 从未直接绑过。之前这一步被裹在
-            // 下面的 proxyHandle.isValid() 判断里, 场景里没有直接用这个模板时 unrefMaterialShader()
-            // 根本不会执行, mShaderHandle 就一直停在编辑前的旧值上, MaterialInstance 那边
-            // getOrCreateMaterialShader() 看到 handle 仍然 valid, 直接原样返回旧 shader,
-            // 材质源码改了也不会生效。
-            unrefMaterialShader();
-
-            // 模板自己的 MaterialProxy(如果有的话)的属性/shader 引用刷新, 只在真的存在时
-            // 才需要做——不影响上面 unrefMaterialShader() 必须无条件执行这件事。
             auto proxyHandle = getMaterialProxyHandle();
             if (proxyHandle.isValid())
                 updateMaterialProxy();
@@ -421,6 +466,10 @@ namespace hyp
             auto proxyHandle = getMaterialProxyHandle();
             if (proxyHandle.isValid())
                 updateAllParameters();
+        }
+        else if (enumHasAnyFlags(mDirtyFlags, DirtyFlags::AlphaCutoff))
+        {
+            updateAlphaCutoffParameter(getMaterialProxyHandle(), mAlphaCutoff);
         }
 
         for (MaterialInstance* instance : mInstances)
@@ -433,8 +482,27 @@ namespace hyp
 
     void MaterialTemplate::postLoad()
     {
-        mIsTimeDependent = containsIdentifier(mVertexPositionOffsetSource, "time");
+        mIsTimeDependent = vertexPositionOffsetVariesAcrossFrames(mVertexPositionOffsetSource);
         syncResourceObserver();
+    }
+
+    void MaterialTemplate::finalizeLoad()
+    {
+        registerToFunctionLibraries();
+    }
+
+    void MaterialTemplate::finalizeCopy()
+    {
+        registerToFunctionLibraries();
+    }
+
+    void MaterialTemplate::registerToFunctionLibraries()
+    {
+        for (MaterialFunctionLibrary* const& library : mMaterialFunctionLibraries)
+        {
+            if (library)
+                library->registerDependent(this);
+        }
     }
 
     void MaterialTemplate::syncResourceObserver()
@@ -464,7 +532,6 @@ namespace hyp
         {
             auto& materialShaderManager = renderFrontend.getMaterialShaderManager();
             mShaderHandle = materialShaderManager.allocateHandle();
-            mShaderHandleDirty = false;
             renderFrontend.enqueueLambda(
                 [shaderHandle = mShaderHandle,
                 materialFunctionLibrarySource = resolveMaterialFunctionLibrarySources(mMaterialFunctionLibraries),
@@ -491,7 +558,6 @@ namespace hyp
     void MaterialTemplate::registerInstance(MaterialInstance* instance)
     {
         mInstances.push_back(instance);
-        syncResourceObserver();
     }
 
     void MaterialTemplate::unregisterInstance(MaterialInstance* instance)
@@ -503,19 +569,22 @@ namespace hyp
     {
         MaterialProxy::Attributes attributes;
         attributes.domain = mMaterialDomain;
+        attributes.usage = isMaterialUsageSupported(mMaterialDomain, mMaterialUsage) ? mMaterialUsage : MaterialUsage::Default;
         attributes.shadingModel = mShadingModel;
         attributes.blendMode = mBlendMode;
-        attributes.alphaCutoff = mAlphaCutoff;
+        attributes.ditherOpacityMask = mDitherOpacityMask;
         attributes.doubleSided = mDoubleSided;
         attributes.tangentSpaceNormal = mTangentSpaceNormal;
         attributes.anisotropic = isAnisotropic();
         attributes.hasVertexPositionOffset = hasVertexPositionOffset();
         attributes.isTimeDependent = isTimeDependent();
+        attributes.decalWriteFlags = getDecalWriteFlags();
+        attributes.implicitDerivatives = requiresImplicitDerivatives();
 
         MaterialShaderHandle materialShaderHandle = getOrCreateMaterialShader();
         syncResourceObserver();
 
-        std::vector<MaterialParameter> effectiveParameters = makeEffectiveParameterList();
+        std::vector<MaterialParameter> effectiveParameters = makeEffectiveParameterList(mAlphaCutoff);
         std::vector<MaterialProxy::Parameter> proxyParams;
         std::vector<std::pair<TextureProxyHandle, SamplerProxyHandle>> textureBindings;
         makeMaterialProxyParameters(effectiveParameters, proxyParams, textureBindings);
@@ -531,7 +600,7 @@ namespace hyp
                 resolveTextureBindings(parameters, textureBindings, proxyManager);
 
                 auto& materialShaderManager = context.getMaterialShaderManager();
-                MaterialShader* materialShader = materialShaderManager.getMaterialShader(materialShaderHandle);
+                std::shared_ptr<MaterialShader> materialShader = materialShaderManager.getMaterialShader(materialShaderHandle);
 
                 proxyManager.createProxy(
                     handle,
@@ -545,27 +614,35 @@ namespace hyp
         mDirtyFlags = DirtyFlags::None;
     }
 
-    void MaterialTemplate::unrefMaterialShader()
+    void MaterialTemplate::releaseMaterialShader()
     {
         if (!mShaderHandle.isValid())
             return;
 
-        // 只管把 MaterialTemplate 自己这一份引用还给渲染线程——这个 handle 的 index 什么时候
-        // 能被下一次 allocateHandle() 复用, 完全由渲染线程那边的引用计数说了算(见
-        // MaterialShaderManager::unrefMaterialShader() 的说明): 如果这个 shader 还有别的
-        // 持有者(比如 MaterialInstance), 引用计数不会归零, index 也不会被交还, 不会出现
-        // 逻辑线程这边立刻把 index 回收、渲染线程那边 slot 却还活着的窗口期。
         auto& renderFrontend = Context::get().getRenderFrontend();
         renderFrontend.enqueueLambda(
             [shaderHandle = mShaderHandle](FrameContext& context)
             {
-                auto& materialShaderManager = context.getMaterialShaderManager();
-                materialShaderManager.unrefMaterialShader(shaderHandle);
+                context.getMaterialShaderManager().destroyMaterialShader(shaderHandle);
             }
         );
+        renderFrontend.getMaterialShaderManager().freeHandle(mShaderHandle);
 
-        // reset shader handle
         mShaderHandle = MaterialShaderHandle();
+    }
+
+    void MaterialTemplate::updateAlphaCutoffParameter(MaterialProxyHandle handle, float alphaCutoff) const
+    {
+        if (!handle.isValid() || mBlendMode != BlendMode::Masked)
+            return;
+
+        Context::get().getRenderFrontend().enqueueLambda(
+            [handle, alphaCutoff](FrameContext& context)
+            {
+                const MaterialProxy::Parameter parameter{ MaterialParameterType::Float, getAlphaCutoffParameterName(), alphaCutoff };
+                context.getProxyManager().getProxy(handle)->updateParameters(std::span(&parameter, 1));
+            }
+        );
     }
 
     void MaterialTemplate::updateAllParameters()
@@ -573,7 +650,7 @@ namespace hyp
         MaterialProxyHandle proxyHandle = getMaterialProxyHandle();
         assert(proxyHandle.isValid());
 
-        std::vector<MaterialParameter> effectiveParameters = makeEffectiveParameterList();
+        std::vector<MaterialParameter> effectiveParameters = makeEffectiveParameterList(mAlphaCutoff);
         std::vector<MaterialProxy::Parameter> proxyParams;
         std::vector<std::pair<TextureProxyHandle, SamplerProxyHandle>> textureBindings;
         makeMaterialProxyParameters(effectiveParameters, proxyParams, textureBindings);
@@ -597,18 +674,21 @@ namespace hyp
     {
         MaterialProxy::Attributes attributes;
         attributes.domain = mMaterialDomain;
+        attributes.usage = isMaterialUsageSupported(mMaterialDomain, mMaterialUsage) ? mMaterialUsage : MaterialUsage::Default;
         attributes.shadingModel = mShadingModel;
         attributes.blendMode = mBlendMode;
-        attributes.alphaCutoff = mAlphaCutoff;
+        attributes.ditherOpacityMask = mDitherOpacityMask;
         attributes.doubleSided = mDoubleSided;
         attributes.tangentSpaceNormal = mTangentSpaceNormal;
         attributes.anisotropic = isAnisotropic();
         attributes.hasVertexPositionOffset = hasVertexPositionOffset();
         attributes.isTimeDependent = isTimeDependent();
+        attributes.decalWriteFlags = getDecalWriteFlags();
+        attributes.implicitDerivatives = requiresImplicitDerivatives();
 
         MaterialShaderHandle materialShaderHandle = getOrCreateMaterialShader();
 
-        std::vector<MaterialParameter> effectiveParameters = makeEffectiveParameterList();
+        std::vector<MaterialParameter> effectiveParameters = makeEffectiveParameterList(mAlphaCutoff);
         std::vector<MaterialProxy::Parameter> proxyParams;
         std::vector<std::pair<TextureProxyHandle, SamplerProxyHandle>> textureBindings;
         makeMaterialProxyParameters(effectiveParameters, proxyParams, textureBindings);
@@ -624,7 +704,7 @@ namespace hyp
                 resolveTextureBindings(parameters, textureBindings, proxyManager);
 
                 auto& materialShaderManager = context.getMaterialShaderManager();
-                MaterialShader* materialShader = materialShaderManager.getMaterialShader(materialShaderHandle);
+                std::shared_ptr<MaterialShader> materialShader = materialShaderManager.getMaterialShader(materialShaderHandle);
                 MaterialProxy* materialProxy = proxyManager.getProxy(handle);
                 materialProxy->update(
                     attributes,
@@ -638,7 +718,7 @@ namespace hyp
     std::vector<MaterialParameterMetadata> MaterialTemplate::makeParameterMetadata() const
     {
         std::vector<MaterialParameterMetadata> metadata;
-        metadata.reserve(mParameters.size() + mPrivateTextures.size());
+        metadata.reserve(mParameters.size() + mPrivateTextures.size() + (mBlendMode == BlendMode::Masked));
         for (const auto& parameter : mParameters)
         {
             MaterialParameterMetadata meta;
@@ -670,15 +750,19 @@ namespace hyp
             meta.type = texture.value.getType();
             metadata.push_back(meta);
         }
+        if (mBlendMode == BlendMode::Masked)
+            metadata.push_back({ getAlphaCutoffParameterName(), MaterialParameterType::Float });
         return metadata;
     }
 
-    std::vector<MaterialParameter> MaterialTemplate::makeEffectiveParameterList() const
+    std::vector<MaterialParameter> MaterialTemplate::makeEffectiveParameterList(float alphaCutoff) const
     {
         std::vector<MaterialParameter> effective;
-        effective.reserve(mParameters.size() + mPrivateTextures.size());
+        effective.reserve(mParameters.size() + mPrivateTextures.size() + (mBlendMode == BlendMode::Masked));
         effective.insert(effective.end(), mParameters.begin(), mParameters.end());
         effective.insert(effective.end(), mPrivateTextures.begin(), mPrivateTextures.end());
+        if (mBlendMode == BlendMode::Masked)
+            effective.push_back({ getAlphaCutoffParameterName(), alphaCutoff, {} });
         return effective;
     }
 
@@ -687,9 +771,11 @@ namespace hyp
         auto c = new TClass<MaterialTemplate, Material>("MaterialTemplate");
         c->setDisplayName("Material Template");
         c->addProperty("Material Domain", &MaterialTemplate::mMaterialDomain);
+        c->addProperty("Material Usage", &MaterialTemplate::mMaterialUsage);
         c->addProperty("Blend Mode", &MaterialTemplate::mBlendMode);
         c->addProperty("Shading Model", &MaterialTemplate::mShadingModel);
         c->addProperty("Alpha Cutoff", &MaterialTemplate::mAlphaCutoff);
+        c->addProperty("Dither Opacity Mask", &MaterialTemplate::mDitherOpacityMask);
         c->addProperty("Parameters", &MaterialTemplate::mParameters);
         c->addProperty("Private Textures", &MaterialTemplate::mPrivateTextures);
         c->addProperty("Parameter Groups", &MaterialTemplate::mParameterGroups);
@@ -699,6 +785,9 @@ namespace hyp
         c->addProperty("Double Sided", &MaterialTemplate::mDoubleSided);
         c->addProperty("Tangent Space Normal", &MaterialTemplate::mTangentSpaceNormal);
         c->addProperty("Anisotropic", &MaterialTemplate::mAnisotropic);
+        c->addProperty("Decal Write Flags", &MaterialTemplate::mDecalWriteFlags);
+        c->addProperty("Derivative Mode", &MaterialTemplate::mDerivativeMode);
+        c->addProperty("Uses Implicit Derivatives", &MaterialTemplate::mUsesImplicitDerivatives, CopyPolicy::Shallow, PropertyFlags::Cook_Only);
         return c;
     }
 }

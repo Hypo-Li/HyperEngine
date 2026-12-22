@@ -2,7 +2,7 @@
 #include "../Context.h"
 
 #include <RenderBase/RenderFrontend.h>
-#include <RenderBase/MaterialProxy.h>
+#include <RenderBase/Proxy/MaterialProxy.h>
 
 namespace hyp
 {
@@ -13,7 +13,9 @@ namespace hyp
 
     }
 
-    Material::~Material() noexcept
+    Material::~Material() noexcept = default;
+
+    void Material::preDestroy()
     {
         if (mProxyHandle.isValid())
         {
@@ -21,6 +23,7 @@ namespace hyp
             Context::get().getRenderFrontend().freeProxyHandle(mProxyHandle);
             mProxyHandle.reset();
         }
+        Object::preDestroy();
     }
 
     MaterialProxyHandle Material::getOrCreateMaterialProxy()

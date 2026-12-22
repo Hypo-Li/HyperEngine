@@ -7,12 +7,14 @@ namespace hyp
 {
     namespace
     {
-        float gPropertyLabelWidthRatio = 0.35f;
+        float gPropertyLabelWidthRatio = 0.45f;
 
         // 当前这张属性表的总宽度(BeginPropertyTable() 记, BeginPropertyRow() 里的分隔条拖拽
         // 用它把像素位移换算成比例增量)。同一时刻只会有一张属性表在画(不会嵌套), 用一个
         // 模块级变量就够, 不需要额外传参串起来。
         float gCurrentTableWidth = 0.0f;
+
+        float gCurrentTableIndent = 0.0f;
 
         // BeginPropertyRow() 记下当前行的 rowHeight, 供同一行里稍后调用的 DrawPropertyReset()
         // 读取——两者中间隔着调用方自己画的 Value 列控件, 没法直接传参, 用模块级变量跟
@@ -36,6 +38,41 @@ namespace hyp
         // 成倍变大, 行数越多留白越夸张; 加法量是"每行顶/底各留一点固定呼吸空间", 不随内容
         // 本身的高度变化, 单行/多行看起来才是同一种呼吸感。
         constexpr float kRowVerticalPaddingBase = 4.0f;
+
+        // 分隔条: 横跨在列分界线两侧的一条窄热区, 拖拽直接改共享比例。用完之后把光标挪回
+        // 分界线原位, 不影响接下来这一列正常绘制控件(手法跟 AssetBrowser 面包屑里的自绘控件
+        // 一致——InvisibleButton 会推动 ImGui 的光标, 用完得自己复位)。热区高度跟这一行的
+        // 实际行高一致(而不是固定 FrameHeight), 行变高之后拖拽手感跟着变宽, 不会缩成一条
+        // 只占行内一小截的窄条。
+        //
+        // 必须用 idScope 撑一层 ID 作用域: 之前直接写死 "##PropertySplitter", 同一张表里
+        // Position/Rotation/Scale 这几行算出来的 ID 全部一样, 会被 ImGui 判定为 ID 冲突
+        // ("4 visible items with conflicting ID")——普通行传 label(同一张表内本来就唯一)。
+        void drawColumnSplitter(const char* idScope, float rowHeight)
+        {
+            float splitterHitWidth = kSplitterHitWidthBase * ImGuiFrontend::getDpiScale();
+            ImVec2 dividerPos = ImGui::GetCursorScreenPos();
+            ImGui::PushID(idScope);
+            ImGui::SetCursorScreenPos(ImVec2(dividerPos.x - splitterHitWidth * 0.5f, dividerPos.y));
+            ImGui::InvisibleButton("##split", ImVec2(splitterHitWidth, rowHeight));
+
+            if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+
+            if (ImGui::IsItemActive() && gCurrentTableWidth > 0.0f)
+            {
+                gPropertyLabelWidthRatio += ImGui::GetIO().MouseDelta.x / gCurrentTableWidth;
+                gPropertyLabelWidthRatio = std::clamp(gPropertyLabelWidthRatio, kMinRatio, kMaxRatio);
+            }
+
+            ImGui::PopID();
+            ImGui::SetCursorScreenPos(dividerPos);
+        }
+
+        float getGroupIndentWidth() noexcept
+        {
+            return gCurrentTableIndent * 0.5f;
+        }
     }
 
     float GetPropertyLabelWidthRatio() noexcept
@@ -55,11 +92,15 @@ namespace hyp
         ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 1.0f - gPropertyLabelWidthRatio);
         static const float kResetButtonWidth = ImGui::CalcTextSize(ICON_MS_REPLY).x + ImGui::GetStyle().FramePadding.x * 2.0f;
         ImGui::TableSetupColumn("##Reset", ImGuiTableColumnFlags_WidthFixed, kResetButtonWidth);
+
+        gCurrentTableIndent = ImGui::GetTreeNodeToLabelSpacing();
+        ImGui::Indent(gCurrentTableIndent);
         return true;
     }
 
     void EndPropertyTable()
     {
+        ImGui::Unindent(gCurrentTableIndent);
         ImGui::EndTable();
     }
 
@@ -101,34 +142,7 @@ namespace hyp
         DrawPropertyLabel(label, rowHeight);
 
         ImGui::TableSetColumnIndex(1);
-
-        // 分隔条: 横跨在列分界线两侧的一条窄热区, 拖拽直接改共享比例。用完之后把光标挪回
-        // 分界线原位, 不影响接下来这一列正常绘制控件(手法跟 AssetBrowser 面包屑里的自绘控件
-        // 一致——InvisibleButton 会推动 ImGui 的光标, 用完得自己复位)。热区高度跟这一行的
-        // 实际行高一致(而不是固定 FrameHeight), 行变高之后拖拽手感跟着变宽, 不会缩成一条
-        // 只占行内一小截的窄条。
-        //
-        // 必须用 label 撑一层 ID 作用域: 之前直接写死 "##PropertySplitter", 同一张表里
-        // Position/Rotation/Scale 这几行算出来的 ID 全部一样, 会被 ImGui 判定为 ID 冲突
-        // ("4 visible items with conflicting ID")——label 在同一张表内本来就唯一("Space"/
-        // "Position"/"Rotation"/"Scale"), 用它撑开作用域就行。
-        float splitterHitWidth = kSplitterHitWidthBase * ImGuiFrontend::getDpiScale();
-        ImVec2 dividerPos = ImGui::GetCursorScreenPos();
-        ImGui::PushID(label);
-        ImGui::SetCursorScreenPos(ImVec2(dividerPos.x - splitterHitWidth * 0.5f, dividerPos.y));
-        ImGui::InvisibleButton("##split", ImVec2(splitterHitWidth, rowHeight));
-
-        if (ImGui::IsItemHovered() || ImGui::IsItemActive())
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-
-        if (ImGui::IsItemActive() && gCurrentTableWidth > 0.0f)
-        {
-            gPropertyLabelWidthRatio += ImGui::GetIO().MouseDelta.x / gCurrentTableWidth;
-            gPropertyLabelWidthRatio = std::clamp(gPropertyLabelWidthRatio, kMinRatio, kMaxRatio);
-        }
-
-        ImGui::PopID();
-        ImGui::SetCursorScreenPos(dividerPos);
+        drawColumnSplitter(label, rowHeight);
 
         // Value 列接下来画的控件高度就是 contentHeight(单行是 FrameHeight, 多行是 AssetCombo
         // 那种两行缩略图布局自己的高度)——rowHeight 现在统一比它高了 kRowHeightScale 倍,
@@ -136,5 +150,43 @@ namespace hyp
         AlignVerticallyInRow(rowHeight, contentHeight);
 
         ImGui::SetNextItemWidth(-1.0f);
+    }
+
+    bool BeginPropertyGroupRow(const char* label)
+    {
+        float rowHeight = ImGui::GetFrameHeight() + kRowVerticalPaddingBase * ImGuiFrontend::getDpiScale() * 2.0f;
+        gCurrentRowHeight = rowHeight;
+
+        ImGui::TableNextRow(ImGuiTableRowFlags_None, rowHeight);
+        ImGui::TableSetColumnIndex(1);
+        drawColumnSplitter("##groupSplit", rowHeight);
+
+        ImGui::TableSetColumnIndex(0);
+        const ImVec2 labelPos = ImGui::GetCursorScreenPos();
+
+        ImGuiStorage* storage = ImGui::GetStateStorage();
+        const ImGuiID openKey = ImGui::GetID("##open");
+        bool open = storage->GetBool(openKey, true);
+
+        // 箭头落在表格缩进留出的空位里, 标签才和普通行的标签对齐。
+        ImGui::SetCursorScreenPos(ImVec2(labelPos.x - gCurrentTableIndent, labelPos.y));
+        AlignVerticallyInRow(rowHeight, ImGui::GetTextLineHeight());
+        if (TextOnlyButton(open ? ICON_MS_ARROW_DROP_DOWN : ICON_MS_ARROW_RIGHT))
+        {
+            open = !open;
+            storage->SetBool(openKey, open);
+        }
+
+        ImGui::SetCursorScreenPos(labelPos);
+        DrawPropertyLabel(label, rowHeight);
+
+        if (open)
+            ImGui::Indent(getGroupIndentWidth());
+        return open;
+    }
+
+    void EndPropertyGroupRow()
+    {
+        ImGui::Unindent(getGroupIndentWidth());
     }
 }

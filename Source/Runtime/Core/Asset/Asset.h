@@ -1,10 +1,14 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../Object/Object.h"
+#include "../Object/GarbageCollector.h"
 #include "../Common/HString.h"
 #include "../Common/Guid.h"
 #include "../Common/BulkData.h"
 #include <filesystem>
 #include <atomic>
+#include <memory>
+#include <optional>
 #include <span>
 
 namespace hyp
@@ -35,7 +39,7 @@ namespace hyp
 
     // 资产文件头:AssetManager::initialize() 在还不 load 资产本体的情况下,
     // 只读这一段就能拿到 root 身份、root 类型、以及依赖的 import 列表。
-    struct AssetHeader
+    struct HYP_API AssetHeader
     {
         static constexpr uint32_t kMagic =
             (uint32_t('H') << 0) | (uint32_t('Y') << 8) | (uint32_t('P') << 16) | (uint32_t('A') << 24);
@@ -45,6 +49,9 @@ namespace hyp
         // 的注册算法保证了这一点),单独再存一份纯粹是冗余
         std::vector<AssetImportEntry> imports;
         std::vector<AssetExportEntry> exports;
+
+        // Header 段自身总字节数（由 unpack() 从文件头读出填充，pack() 时按实际打包结果计算）
+        uint32_t headerByteLength = 0;
 
         // Body 段的字节长度。有了它才能在不解析 Body 内容的前提下算出 BulkSection 在文件里的
         // 绝对起始偏移(= headerByteLength + bodyByteLength),从而只把 Header+Body 读进内存,
@@ -70,10 +77,13 @@ namespace hyp
     };
 
     class AssetManager;
-    class Asset
+    class BinaryLoader;
+    class WorkerThreadPool;
+    class HYP_API Asset
     {
         friend class AssetManager;
     public:
+        ~Asset();
         AssetState getState() const noexcept
         {
             return mState;
@@ -87,6 +97,12 @@ namespace hyp
         const std::filesystem::path& getPhysicalPath() const noexcept
         {
             return mPhysicalPath;
+        }
+
+        // 磁盘上 .asset 文件的字节数, 新建后还没保存过时为 0
+        uint64_t getFileSize() const noexcept
+        {
+            return mFileSize;
         }
 
         HString getName() const noexcept
@@ -111,36 +127,35 @@ namespace hyp
         // header 里记录的、上次 save 时发现的依赖列表(诊断/引用校验用,不代表当前内存状态)。
         // 返回拷贝而不是引用——防的不是并发,是调用方把结果跨帧存起来之后,
         // mImportEntries 被后续 save() 换掉,拿在手上的引用/视图变成悬空的
-        std::vector<AssetImportEntry> getImportEntries() const
+        std::span<const AssetImportEntry> getImportEntries() const
         {
             return mImportEntries;
         }
 
         // header 里记录的、上次 save 时发现的完整 export 列表——load 时直接喂给
         // SerializeContext 用,不需要再重新解析一遍 header。同样返回拷贝,理由同上
-        std::vector<AssetExportEntry> getExportEntries() const
+        std::span<const AssetExportEntry> getExportEntries() const
         {
             return mExportEntries;
         }
 
-        // 返回 TRef 而不是裸指针,理由同上:调用方可能把它存起来跨帧用,
-        // 这期间 tryUnload() 可能会把 mRootObject 清掉——TRef 自己的引用计数
-        // 能保证只要调用方还攥着它,对象就不会被销毁
         template <ObjectType T = Object>
-        TRef<T> getRootObject() const noexcept
+        T* getRootObject() const noexcept
         {
             if (!mRootObject)
             {
                 return nullptr;
             }
             assert(mRootObject->getClass()->isDerivedFrom(T::staticClass()));
-            return TRef<T>(static_cast<T*>(mRootObject.get()));
+            T* result = static_cast<T*>(mRootObject);
+            mRootHandoff.reset();
+            return result;
         }
 
         template <ObjectType T = Object>
-        TRef<T> getOrLoadRootObject()
+        T* getOrLoadRootObject()
         {
-            if (mState.load(std::memory_order_acquire) == AssetState::Unloaded)
+            if (mState.load(std::memory_order_acquire) != AssetState::Loaded)
             {
                 load();
             }
@@ -172,27 +187,62 @@ namespace hyp
             mDirty = dirty;
         }
 
+        // 有多少个资产的 import 表里记着本资产的根 guid, 随各资产 save()/删除增量维护, 反映的是
+        // 磁盘上的最近一次保存状态, 和 getImportEntries() 同源。
+        uint32_t getReferencedByCount() const noexcept
+        {
+            return mReferencedByCount;
+        }
+
+        // 返回根对象图的 JSON 文本, 调用前后资产的加载状态不变
+        std::string exportJson();
+
     private:
         Asset(AssetManager& assetManager, const std::string& path, Object* rootObject);
 
         void initializeFromHeader(const AssetHeader& header);
 
+        void addReferences(std::span<const AssetImportEntry> entries);
+
+        void removeReferences(std::span<const AssetImportEntry> entries);
+
         // mPath 的最后一段(去掉目录前缀)——AssetManager 每次改写 mPath(移动/重命名)之后
         // 都要重新调用这个保持同步, 不能只在构造时算一次。
         void refreshNameFromPath();
+
+        std::string serializeToJson(Object* root);
+
+        void fillImportAssetPaths(std::span<AssetImportEntry> importEntries) const;
+
+        struct AsyncLoadState;
+
+        static std::optional<BinaryLoader> readBinaryBody(
+            const std::filesystem::path& physicalPath,
+            uint32_t headerByteLength,
+            uint64_t bodyByteLength);
+        void startAsyncLoad(WorkerThreadPool& threadPool);
+        void cancelAsyncLoad();
+        bool pollAsync();
+        void commitLoadedBody(BinaryLoader& loader);
 
     private:
         AssetManager& mAssetManager;
         std::string mPath;
         std::filesystem::path mPhysicalPath;
+        uint64_t mFileSize = 0;
+        uint32_t mHeaderByteLength = 0;
+        uint64_t mBodyByteLength = 0;
         HString mName;
         Guid mRootGuid;
         Class* mRootClass;
         std::vector<AssetImportEntry> mImportEntries;
         std::vector<AssetExportEntry> mExportEntries;
-        TRef<Object> mRootObject;
+        Object* mRootObject = nullptr;
+        mutable std::unique_ptr<GCScopeRoot> mRootHandoff;
 
         std::atomic<AssetState> mState = AssetState::Unloaded;
         bool mDirty = false;
+        uint32_t mReferencedByCount = 0;
+        std::shared_ptr<AsyncLoadState> mAsyncState;
     };
 }

@@ -53,6 +53,10 @@ namespace hyp
     {
     }
 
+    void Component::onFixedTick(float fixedDeltaTime)
+    {
+    }
+
     void Component::onEndPlay()
     {
     }
@@ -63,7 +67,8 @@ namespace hyp
 
     Scene* Component::getScene() const noexcept
     {
-        return getEntity()->getScene();
+        Entity* entity = getEntity();
+        return entity ? entity->getScene() : nullptr;
     }
 
     void Component::setTickGroup(TickGroup tickGroup) noexcept

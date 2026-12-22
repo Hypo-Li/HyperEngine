@@ -1,13 +1,41 @@
-#include "SkinningManager.h"
+#include <Renderer/SkinningManager.h>
+#include <Renderer/RendererContext.h>
 #include <RenderBase/RenderBackend.h>
 
 #include <algorithm>
 
 namespace hyp
 {
-    SkinningManager::SkinningManager(RenderBackend& renderBackend, uint32_t matrixCapacity)
-        : mMatrixTable(renderBackend, matrixCapacity * 2, "SkinningManager.MatrixBuffer")
+    SkinningManager::SkinningManager(
+        RenderBackend& renderBackend,
+        uint32_t matrixCapacity,
+        std::span<const rhi::Buffer* const> sceneBuffers)
+        : mRenderBackend(renderBackend)
+        , mMatrixTable(renderBackend, matrixCapacity * 2, "SkinningManager.MatrixBuffer")
     {
+        mBindGroup = renderBackend.getDevice().createBindGroup(
+            *RendererContext::createSkeletalBindGroupLayout(renderBackend.getBindGroupLayoutCache())
+        );
+        RendererContext::writeVertexLayoutBuffers(*mBindGroup, getBuffers(sceneBuffers));
+    }
+
+    // 场景可能在运行中途被销毁, GPU 上可能还有飞行中的渲染指令在读这个绑定组, 延迟 kMaxFramesInFlight 帧再真正销毁
+    SkinningManager::~SkinningManager()
+    {
+        mRenderBackend.getDeferredTaskQueue().push(
+            [bindGroup = std::move(mBindGroup)]() mutable
+            {
+                bindGroup = nullptr;
+            },
+            kMaxFramesInFlight
+        );
+    }
+
+    std::vector<const rhi::Buffer*> SkinningManager::getBuffers(
+        std::span<const rhi::Buffer* const> sceneBuffers) const
+    {
+        const rhi::Buffer* const layoutBuffers[] = { mMatrixTable.getBuffer() };
+        return RendererContext::makeVertexLayoutBuffers(sceneBuffers, layoutBuffers);
     }
 
     uint32_t SkinningManager::getCurrentBase(const Slot& slot) noexcept

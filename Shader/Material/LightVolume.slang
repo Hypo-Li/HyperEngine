@@ -18,7 +18,7 @@ StructuredBuffer<InstanceData> sInstanceData;
 // 附件本身不能在同一个 pass 里当 SRV 采样。
 
 [[vk::binding(0, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(1, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -28,12 +28,19 @@ Texture2D<float4> GbufferCImage;
 
 [[vk::binding(3, 2)]]
 Texture2D<float4> GbufferDImage;
+[[vk::binding(6, 2)]]
+Texture2D<uint> GbufferEImage;
 
 [[vk::binding(4, 2)]]
 DepthTexture2D SceneDepthDImage;
 
 [[vk::binding(5, 2)]]
 StructuredBuffer<LightData> sLightData;
+
+[[vk::binding(7, 2)]]
+Texture2D DfgLut;
+[[vk::binding(8, 2)]]
+SamplerState LutSampler;
 
 // 字段顺序特意把 float3 摆在 offset 0(天然对齐), lightIndex 这个标量塞进用剩的 4 字节里,
 // 不会单独再占一整个 16 字节槽——教训见 LightData 那次的 padding1 bug(Binding.slang 里的
@@ -156,10 +163,11 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
         return float4(0, 0, 0, 1);
     }
 
-    uint2 gbufferA = GbufferAImage[uint2(svPosition.xy)];
+    float4 gbufferA = GbufferAImage[uint2(svPosition.xy)];
     float4 gbufferB = GbufferBImage[uint2(svPosition.xy)];
     float4 gbufferC = GbufferCImage[uint2(svPosition.xy)];
     float4 gbufferD = GbufferDImage[uint2(svPosition.xy)];
+    uint gbufferE = GbufferEImage[uint2(svPosition.xy)];
 
     float2 uv = svPosition.xy / uViewData.resolution.xy;
     float4 fragPosCS = float4(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0, sceneDepth, 1);
@@ -168,7 +176,7 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
     float3 viewDirVS = normalize(-fragPosVS.xyz);
     float3 viewDirWS = mul(uViewData.worldToViewRot, viewDirVS);
 
-    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, viewDirWS);
+    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, gbufferE, viewDirWS);
     if (sp.shadingModel == ShadingModel::Unlit)
     {
         return float4(0, 0, 0, 1);
@@ -190,7 +198,9 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
 
     BxDFContext ctx;
     initBxDFContext(sp, lightDirWS, ctx);
-    float3 litColor = evaluateBxDF(sp, ctx);
+    float sheenAlbedo = sp.shadingModel == ShadingModel::Sheen
+        ? DfgLut.SampleLevel(LutSampler, float2(ctx.NoV, sp.sheenRoughness), 0.0).b : 0.0;
+    float3 litColor = evaluateBxDF(sp, ctx, sheenAlbedo);
 
     float3 attenuatedIntensity = lightData.intensity * lightAttenuation;
     float4 color = float4(attenuatedIntensity * litColor * getPreExposure(uViewData), 1);

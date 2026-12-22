@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <RHI/Texture.h>
 
 #include <cstdint>
@@ -6,7 +7,7 @@
 
 namespace hyp::wgpu
 {
-    WGPUTextureFormat convertTextureFormat(rhi::TextureFormat format) noexcept;
+    HYP_API WGPUTextureFormat convertTextureFormat(rhi::TextureFormat format) noexcept;
 
     WGPUTextureViewDimension convertTextureViewType(rhi::TextureViewType type) noexcept;
 }

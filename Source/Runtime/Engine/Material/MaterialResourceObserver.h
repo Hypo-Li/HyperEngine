@@ -30,7 +30,7 @@ namespace hyp
 
     private:
         Material& mOwner;
-        std::vector<TRef<Texture>> mTextures;
-        std::vector<TRef<Font>> mFonts;
+        std::vector<Texture*> mTextures;
+        std::vector<Font*> mFonts;
     };
 }

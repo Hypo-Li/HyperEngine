@@ -5,7 +5,7 @@
 DepthTexture2D SceneDepth;
 
 [[vk::binding(1, 2)]]
-Texture2D<uint2> GBufferA;
+Texture2D<float4> GBufferA;
 
 struct SSAOSetupConstants
 {
@@ -71,10 +71,10 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
     // oct 编码不是线性映射, 不能像旧的 xyz*2-1 编码那样先平均编码值再统一解码一次(那样做在
     // xyz*2-1 下刚好是等价的仿射变换, 换成 oct 之后不再等价)——这里改成先把 4 个角的法线各自
     // 解码成方向, 再做加权平均。
-    float3 n00 = decodeGBufferNormal(GBufferA[c00].x);
-    float3 n10 = decodeGBufferNormal(GBufferA[c10].x);
-    float3 n01 = decodeGBufferNormal(GBufferA[c01].x);
-    float3 n11 = decodeGBufferNormal(GBufferA[c11].x);
+    float3 n00 = decodeGBufferNormal(GBufferA[c00]);
+    float3 n10 = decodeGBufferNormal(GBufferA[c10]);
+    float3 n01 = decodeGBufferNormal(GBufferA[c01]);
+    float3 n11 = decodeGBufferNormal(GBufferA[c11]);
 
     float a00 = linearDepthFromDeviceZ(SceneDepth[c00], uViewData);
     float a10 = linearDepthFromDeviceZ(SceneDepth[c10], uViewData);

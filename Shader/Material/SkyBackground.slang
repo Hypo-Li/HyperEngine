@@ -24,6 +24,8 @@ struct SkyBackgroundPushConstants
 [[vk::push_constant]]
 SkyBackgroundPushConstants PC;
 
+[MATERIAL_CONSTANTS]
+[MATERIAL_RESOURCES]
 [MATERIAL_IMPLEMENTATION]
 
 static constexpr float2 kPositions[3] = {

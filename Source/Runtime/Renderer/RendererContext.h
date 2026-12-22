@@ -1,17 +1,25 @@
 #pragma once
-#include "IndicesBuffer.h"
-#include "SceneView.h"
-#include "PassStorage.h"
+#include <Core/Common/Api.h>
+#include <Renderer/IndicesBuffer.h>
+#include <Renderer/SceneView.h>
+#include <Renderer/PassStorage.h>
 
 #include <RenderBase/RenderBackend.h>
-#include <RenderBase/VertexLayout.h>
+#include <RenderBase/GpuResource/VertexLayout.h>
+#include <RHI/BindGroup.h>
+
+#include <cassert>
+#include <span>
+#include <vector>
 
 namespace hyp
 {
-    class RendererContext
+    class HYP_API RendererContext
     {
     public:
         RendererContext(RenderBackend& renderBackend);
+        RendererContext(const RendererContext&) = delete;
+        RendererContext& operator=(const RendererContext&) = delete;
 
         ~RendererContext() = default;
 
@@ -45,42 +53,79 @@ namespace hyp
             return *mGlobalDataBindGroupLayout;
         }
 
-        static TRef<rhi::BindGroupLayout> createInstanceDataBindGroupLayout(BindGroupLayoutCache& cache);
+        static TRefCountPtr<rhi::BindGroupLayout> createInstanceDataBindGroupLayout(BindGroupLayoutCache& cache);
 
-        static TRef<rhi::BindGroupLayout> createDrawBindGroupLayout(BindGroupLayoutCache& cache);
+        static TRefCountPtr<rhi::BindGroupLayout> createStaticMeshBindGroupLayout(BindGroupLayoutCache& cache);
 
-        static TRef<rhi::BindGroupLayout> createSkeletalDrawBindGroupLayout(BindGroupLayoutCache& cache);
+        static TRefCountPtr<rhi::BindGroupLayout> createSkeletalBindGroupLayout(BindGroupLayoutCache& cache);
 
-        static TRef<rhi::BindGroupLayout> createQuadDrawBindGroupLayout(BindGroupLayoutCache& cache);
+        static TRefCountPtr<rhi::BindGroupLayout> createQuadBindGroupLayout(BindGroupLayoutCache& cache);
+
+        static TRefCountPtr<rhi::BindGroupLayout> createSplineBindGroupLayout(BindGroupLayoutCache& cache);
+
+        static TRefCountPtr<rhi::BindGroupLayout> createDecalBindGroupLayout(BindGroupLayoutCache& cache);
+
+        static TRefCountPtr<rhi::BindGroupLayout> createGlobeBindGroupLayout(BindGroupLayoutCache& cache);
+
+        static TRefCountPtr<rhi::BindGroupLayout> createVertexLayoutBindGroupLayout(BindGroupLayoutCache& cache, VertexLayoutType vertexLayoutType);
+
+        // 拼出一个顶点布局的绑定组里的全部缓冲: 先是 SceneProxy 提供的(InstanceData、索引缓冲等), 再是这个顶点布局自己的, 下标就是绑定号
+        static std::vector<const rhi::Buffer*> makeVertexLayoutBuffers(
+            std::span<const rhi::Buffer* const> sceneBuffers,
+            std::span<const rhi::Buffer* const> layoutBuffers);
+
+        // 把缓冲整个绑定到绑定组, 第 i 个缓冲写到绑定号 i
+        static void writeVertexLayoutBuffers(rhi::BindGroup& bindGroup, std::span<const rhi::Buffer* const> buffers);
 
         const rhi::BindGroupLayout& getInstanceDataBindGroupLayout() const noexcept
         {
             return *mInstanceDataBindGroupLayout;
         }
 
-        const rhi::BindGroupLayout& getDrawBindGroupLayout() const noexcept
+        const rhi::BindGroupLayout& getStaticMeshBindGroupLayout() const noexcept
         {
-            return *mDrawBindGroupLayout;
+            return *mStaticMeshBindGroupLayout;
         }
 
-        const rhi::BindGroupLayout& getSkeletalDrawBindGroupLayout() const noexcept
+        const rhi::BindGroupLayout& getSkeletalBindGroupLayout() const noexcept
         {
-            return *mSkeletalDrawBindGroupLayout;
+            return *mSkeletalBindGroupLayout;
         }
 
-        const rhi::BindGroupLayout& getQuadDrawBindGroupLayout() const noexcept
+        const rhi::BindGroupLayout& getQuadBindGroupLayout() const noexcept
         {
-            return *mQuadDrawBindGroupLayout;
+            return *mQuadBindGroupLayout;
         }
 
-        const rhi::BindGroupLayout& getDrawBindGroupLayout(VertexLayoutType vertexLayoutType) const noexcept
+        const rhi::BindGroupLayout& getSplineBindGroupLayout() const noexcept
+        {
+            return *mSplineBindGroupLayout;
+        }
+
+        const rhi::BindGroupLayout& getDecalBindGroupLayout() const noexcept
+        {
+            return *mDecalBindGroupLayout;
+        }
+
+        const rhi::BindGroupLayout& getGlobeBindGroupLayout() const noexcept
+        {
+            return *mGlobeBindGroupLayout;
+        }
+
+        const rhi::BindGroupLayout& getVertexLayoutBindGroupLayout(VertexLayoutType vertexLayoutType) const noexcept
         {
             switch (vertexLayoutType)
             {
-            case VertexLayoutType::Skeletal_Mesh: return *mSkeletalDrawBindGroupLayout;
-            case VertexLayoutType::Quad: return *mQuadDrawBindGroupLayout;
-            default: return *mDrawBindGroupLayout;
+            case VertexLayoutType::Static_Mesh: return *mStaticMeshBindGroupLayout;
+            case VertexLayoutType::Skeletal_Mesh: return *mSkeletalBindGroupLayout;
+            case VertexLayoutType::Quad: return *mQuadBindGroupLayout;
+            case VertexLayoutType::Decal: return *mDecalBindGroupLayout;
+            case VertexLayoutType::Spline_Mesh: return *mSplineBindGroupLayout;
+            case VertexLayoutType::Globe: return *mGlobeBindGroupLayout;
+            case VertexLayoutType::Unknown: break;
             }
+            assert(false && "Invalid VertexLayoutType");
+            return *mStaticMeshBindGroupLayout;
         }
 
     private:
@@ -88,12 +133,15 @@ namespace hyp
 
     private:
         RenderBackend& mRenderBackend;
-        TRef<const rhi::BindGroupLayout> mGlobalDataBindGroupLayout;
-        TRef<const rhi::BindGroupLayout> mInstanceDataBindGroupLayout;
-        TRef<const rhi::BindGroupLayout> mDrawBindGroupLayout;
-        TRef<const rhi::BindGroupLayout> mSkeletalDrawBindGroupLayout;
-        TRef<const rhi::BindGroupLayout> mQuadDrawBindGroupLayout;
-        TRef<const rhi::PipelineLayout> mGlobalPipelineLayout;
+        TRefCountPtr<const rhi::BindGroupLayout> mGlobalDataBindGroupLayout;
+        TRefCountPtr<const rhi::BindGroupLayout> mInstanceDataBindGroupLayout;
+        TRefCountPtr<const rhi::BindGroupLayout> mStaticMeshBindGroupLayout;
+        TRefCountPtr<const rhi::BindGroupLayout> mSkeletalBindGroupLayout;
+        TRefCountPtr<const rhi::BindGroupLayout> mQuadBindGroupLayout;
+        TRefCountPtr<const rhi::BindGroupLayout> mSplineBindGroupLayout;
+        TRefCountPtr<const rhi::BindGroupLayout> mDecalBindGroupLayout;
+        TRefCountPtr<const rhi::BindGroupLayout> mGlobeBindGroupLayout;
+        TRefCountPtr<const rhi::PipelineLayout> mGlobalPipelineLayout;
 
         ViewDataManager mViewDataManager;
         IndicesBuffer mIndicesBuffer;

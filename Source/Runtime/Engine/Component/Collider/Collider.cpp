@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <limits>
 
 namespace hyp
 {
@@ -18,7 +19,12 @@ namespace hyp
     double3 Collider::getWorldCenter() const noexcept
     {
         Transform& transform = getEntity()->getTransform();
-        return transform.getWorldPosition() + double3(transform.getWorldRotation() * mCenter);
+        return transform.getWorldPosition() + double3(transform.getWorldRotation() * (transform.getWorldScale() * mCenter));
+    }
+
+    float3 Collider::getPhysicsScale() const noexcept
+    {
+        return constrainShapeScale(getShapeDesc(), getEntity()->getTransform().getWorldScale());
     }
 
     void Collider::onRegister()
@@ -44,19 +50,23 @@ namespace hyp
         PhysicsScene::BodySettings settings;
         settings.position = getWorldCenter();
         settings.rotation = transform.getWorldRotation();
-        settings.scale = transform.getWorldScale();
+        settings.scale = getPhysicsScale();
         settings.shape = getShapeDesc();
         settings.motionType = mMotionType;
         settings.isTrigger = mIsTrigger;
         settings.layer = static_cast<uint32_t>(layerSlot);
         settings.ownerId = getGuid();
         settings.mass = mMass;
+        settings.linearDamping = std::max(0.0f, mLinearDamping);
+        settings.angularDamping = std::max(0.0f, mAngularDamping);
         settings.overrideMass = mOverrideMass;
         settings.centerOfMassOffset = mCenterOfMassOffset;
         settings.overrideCenterOfMass = mOverrideCenterOfMass;
         settings.material = mPhysicsMaterial;
 
         mBodyHandle = physicsScene->createBody(settings);
+        mAppliedLinearDamping = settings.linearDamping;
+        mAppliedAngularDamping = settings.angularDamping;
     }
 
     void Collider::onUnregister()
@@ -75,6 +85,9 @@ namespace hyp
         if (!physicsScene)
             return;
 
+        if (mLinearDamping != mAppliedLinearDamping || mAngularDamping != mAppliedAngularDamping)
+            applyDamping();
+
         Transform& transform = getEntity()->getTransform();
 
         if (mMotionType == MotionType::Dynamic)
@@ -84,7 +97,7 @@ namespace hyp
             Quaternion bodyRotation = physicsScene->getBodyRotation(mBodyHandle);
             double3 bodyPosition = physicsScene->getBodyPosition(mBodyHandle);
             transform.setWorldRotation(bodyRotation);
-            transform.setWorldPosition(bodyPosition - double3(bodyRotation * mCenter));
+            transform.setWorldPosition(bodyPosition - double3(bodyRotation * (transform.getWorldScale() * mCenter)));
         }
         else if (mMotionType == MotionType::Kinematic)
         {
@@ -100,6 +113,39 @@ namespace hyp
     PhysicsScene* Collider::getBodyPhysicsScene() const noexcept
     {
         return mBodyHandle.isValid() ? getScene()->getPhysicsScene() : nullptr;
+    }
+
+    void Collider::moveTo(double3 worldPosition, Quaternion worldRotation, float deltaTime)
+    {
+        PhysicsScene* physicsScene = getBodyPhysicsScene();
+        if (!physicsScene || mMotionType != MotionType::Kinematic || !(deltaTime > 0.0f))
+            return;
+        Transform& transform = getEntity()->getTransform();
+        transform.setWorldRotation(worldRotation);
+        transform.setWorldPosition(worldPosition);
+        physicsScene->moveKinematicBody(mBodyHandle, getWorldCenter(), transform.getWorldRotation(), deltaTime);
+    }
+
+    void Collider::setLinearDamping(float damping)
+    {
+        mLinearDamping = std::max(0.0f, damping);
+        applyDamping();
+    }
+
+    void Collider::setAngularDamping(float damping)
+    {
+        mAngularDamping = std::max(0.0f, damping);
+        applyDamping();
+    }
+
+    void Collider::applyDamping()
+    {
+        mLinearDamping = std::max(0.0f, mLinearDamping);
+        mAngularDamping = std::max(0.0f, mAngularDamping);
+        if (PhysicsScene* physicsScene = getBodyPhysicsScene())
+            physicsScene->setBodyDamping(mBodyHandle, mLinearDamping, mAngularDamping);
+        mAppliedLinearDamping = mLinearDamping;
+        mAppliedAngularDamping = mAngularDamping;
     }
 
     void Collider::addForce(float3 force)
@@ -205,16 +251,35 @@ namespace hyp
 
     template <> Type* Reflection::createType<Collider>()
     {
+        constexpr float kUnbounded = std::numeric_limits<float>::max();
+        const auto isDynamic = [](const Object& object)
+        {
+            return static_cast<const Collider&>(object).getMotionType() == MotionType::Dynamic;
+        };
+
         auto c = new TClass<Collider, Component>("Collider");
-        c->addProperty("Is Trigger", &Collider::mIsTrigger);
-        c->addProperty("Layer", &Collider::mLayer);
+        c->addProperty("Is Trigger", &Collider::mIsTrigger)->addAttribute(attr::DisplayPriority{ -3 });
+        c->addProperty("Layer", &Collider::mLayer)->addAttribute(attr::DisplayPriority{ -2 });
         c->addProperty("Motion Type", &Collider::mMotionType);
-        c->addProperty("Override Mass", &Collider::mOverrideMass);
-        c->addProperty("Mass", &Collider::mMass);
-        c->addProperty("Override Center Of Mass", &Collider::mOverrideCenterOfMass);
-        c->addProperty("Center Of Mass Offset", &Collider::mCenterOfMassOffset);
-        c->addProperty("Physics Material", &Collider::mPhysicsMaterial);
-        c->addProperty("Center", &Collider::mCenter);
+        c->addProperty("Override Mass", &Collider::mOverrideMass)->addAttribute(attr::EnableIf(isDynamic));
+        c->addProperty("Mass", &Collider::mMass)
+            ->addAttribute(attr::EnableIf([](const Object& object)
+            {
+                const Collider& collider = static_cast<const Collider&>(object);
+                return collider.getMotionType() == MotionType::Dynamic && collider.isOverrideMass();
+            }))
+            ->addAttribute(attr::Range{ 0.0f, kUnbounded, 0.1f });
+        c->addProperty("Linear Damping", &Collider::mLinearDamping)->addAttribute(attr::Range{ 0.0f, kUnbounded, 0.01f })->addAttribute(attr::EnableIf(isDynamic));
+        c->addProperty("Angular Damping", &Collider::mAngularDamping)->addAttribute(attr::Range{ 0.0f, kUnbounded, 0.01f })->addAttribute(attr::EnableIf(isDynamic));
+        c->addProperty("Override Center Of Mass", &Collider::mOverrideCenterOfMass)->addAttribute(attr::EnableIf(isDynamic));
+        c->addProperty("Center Of Mass Offset", &Collider::mCenterOfMassOffset)
+            ->addAttribute(attr::EnableIf([](const Object& object)
+            {
+                const Collider& collider = static_cast<const Collider&>(object);
+                return collider.getMotionType() == MotionType::Dynamic && collider.isOverrideCenterOfMass();
+            }));
+        c->addProperty("Physics Material", &Collider::mPhysicsMaterial)->addAttribute(attr::AssetPicker{});
+        c->addProperty("Center", &Collider::mCenter)->addAttribute(attr::DisplayPriority{ -1 });
         return c;
     }
 }

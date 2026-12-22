@@ -1,9 +1,9 @@
 #pragma once
 #include <Common/Defines.slang>
 
-#if MATERIAL_PIPELINE == MATERIAL_PIPELINE_RASTER
-    #include "MaterialBuiltinsRaster.slang"
-#else
+#if MATERIAL_PIPELINE == MATERIAL_PIPELINE_RESOLVE
+    #include "MaterialBuiltinsResolve.slang"
+#elif MATERIAL_PIPELINE != MATERIAL_PIPELINE_RASTER
     #error "MATERIAL_PIPELINE has no MaterialBuiltins implementation"
 #endif
 

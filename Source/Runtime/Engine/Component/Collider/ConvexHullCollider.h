@@ -1,10 +1,11 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Collider.h"
 #include "../../Physics/ConvexHull.h"
 
 namespace hyp
 {
-    class ConvexHullCollider : public Collider
+    class HYP_API ConvexHullCollider : public Collider
     {
         REFLECT_CLASS(ConvexHullCollider)
     public:
@@ -30,8 +31,8 @@ namespace hyp
         }
 
     private:
-        TRef<ConvexHull> mHull;
+        ConvexHull* mHull = nullptr;
     };
 
-    template <> Type* Reflection::createType<ConvexHullCollider>();
+    template <> HYP_API Type* Reflection::createType<ConvexHullCollider>();
 }

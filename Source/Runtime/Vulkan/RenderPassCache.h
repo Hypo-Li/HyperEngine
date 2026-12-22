@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Device.h"
 
 #include <Core/Common/Hash.h>
@@ -66,7 +67,7 @@ namespace hyp::vk
         }
     };
 
-    class RenderPassCache
+    class HYP_API RenderPassCache
     {
     public:
         explicit RenderPassCache(const Device& device);

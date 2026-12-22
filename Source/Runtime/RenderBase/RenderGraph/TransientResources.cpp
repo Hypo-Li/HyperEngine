@@ -1,4 +1,4 @@
-#include "TransientResources.h"
+#include <RenderBase/RenderGraph/TransientResources.h>
 #include <RHI/Device.h>
 
 namespace hyp::rg
@@ -19,9 +19,9 @@ namespace hyp::rg
         mOwnedTextures.clear();
     }
 
-    TRef<rhi::Buffer> TransientResources::acquireBuffer(const BufferKey& key, uint32_t maxUnusedFrames)
+    TRefCountPtr<rhi::Buffer> TransientResources::acquireBuffer(const BufferKey& key, uint32_t maxUnusedFrames)
     {
-        TRef<rhi::Buffer> result;
+        TRefCountPtr<rhi::Buffer> result;
         auto it = mBufferMap.find(key);
         if (it == mBufferMap.end())
         {
@@ -35,9 +35,9 @@ namespace hyp::rg
         return result;
     }
 
-    TRef<rhi::TextureView> TransientResources::acquireTexture(const TextureKey& key, uint32_t maxUnusedFrames)
+    TRefCountPtr<rhi::TextureView> TransientResources::acquireTexture(const TextureKey& key, uint32_t maxUnusedFrames)
     {
-        TRef<rhi::TextureView> result;
+        TRefCountPtr<rhi::TextureView> result;
         auto it = mTextureMap.find(key);
         if (it == mTextureMap.end())
         {
@@ -55,7 +55,7 @@ namespace hyp::rg
         return result;
     }
 
-    TRef<rhi::TextureView> TransientResources::acquireSubTexture(const rhi::TextureView& texture, const SubTextureKey& key)
+    TRefCountPtr<rhi::TextureView> TransientResources::acquireSubTexture(const rhi::TextureView& texture, const SubTextureKey& key)
     {
         rhi::Texture* parentTexture = &texture.getTexture();
         mOwnedTextures.try_emplace(parentTexture, parentTexture, kDefaultMaxUnusedFrames);
@@ -65,7 +65,7 @@ namespace hyp::rg
         {
             return subTextureIt->second.resource;
         }
-        TRef<rhi::TextureView> result = createSubTexture(texture.getTexture(), key);
+        TRefCountPtr<rhi::TextureView> result = createSubTexture(texture.getTexture(), key);
         subTextureMap.try_emplace(key, result.get(), kDefaultMaxUnusedFrames);
         return result;
     }
@@ -142,27 +142,27 @@ namespace hyp::rg
         mPostPassTextureBarriers.clear();
     }
 
-    TRef<rhi::Buffer> TransientResources::createBuffer(const rhi::Device& device, const BufferKey& key)
+    TRefCountPtr<rhi::Buffer> TransientResources::createBuffer(const rhi::Device& device, const BufferKey& key)
     {
-        TRef<rhi::Buffer> buffer = device.createBuffer(key.desc, rhi::MemoryType::Gpu_Only);
+        TRefCountPtr<rhi::Buffer> buffer = device.createBuffer(key.desc, rhi::MemoryType::Gpu_Only);
         buffer->setDebugName(key.name);
         return buffer;
     }
 
-    std::pair<TRef<rhi::Texture>, TRef<rhi::TextureView>> TransientResources::createTexture(const rhi::Device& device, const TextureKey& key)
+    std::pair<TRefCountPtr<rhi::Texture>, TRefCountPtr<rhi::TextureView>> TransientResources::createTexture(const rhi::Device& device, const TextureKey& key)
     {
-        TRef<rhi::Texture> texture = device.createTexture(key.desc, rhi::MemoryType::Gpu_Only);
+        TRefCountPtr<rhi::Texture> texture = device.createTexture(key.desc, rhi::MemoryType::Gpu_Only);
         texture->setDebugName(key.name);
 
         rhi::TextureViewDesc viewDesc = makeTextureDefaultViewDesc(key.desc);
-        TRef<rhi::TextureView> textureDefaultView = texture->createView(viewDesc);
+        TRefCountPtr<rhi::TextureView> textureDefaultView = texture->createView(viewDesc);
 
         return { texture, textureDefaultView };
     }
 
-    TRef<rhi::TextureView> TransientResources::createSubTexture(rhi::Texture& texture, const SubTextureKey& key)
+    TRefCountPtr<rhi::TextureView> TransientResources::createSubTexture(rhi::Texture& texture, const SubTextureKey& key)
     {
-        TRef<rhi::TextureView> textureView = texture.createView(key.desc);
+        TRefCountPtr<rhi::TextureView> textureView = texture.createView(key.desc);
         textureView->setDebugName(key.name);
 
         return textureView;

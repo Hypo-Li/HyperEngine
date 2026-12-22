@@ -293,7 +293,7 @@ namespace hyp
     {
         auto c = new TClass<Font, Object>("Font");
         c->setDisplayName("Font");
-        c->addProperty("Pages", &Font::mPages, CopyPolicy::Deep);
+        c->addProperty("Pages", &Font::mPages, CopyPolicy::Deep)->addAttribute(attr::AssetPicker{});
         c->addProperty("Glyphs", &Font::mGlyphs);
         c->addProperty("Notdef Glyph", &Font::mNotdefGlyph);
         c->addProperty("Kerning", &Font::mKerning);
@@ -305,8 +305,8 @@ namespace hyp
         c->addProperty("SDF Type", &Font::mSdfType);
         c->addProperty("Bake Ppem", &Font::mBakePpem);
         c->addProperty("Spread Texels", &Font::mSpreadTexels);
-        c->addProperty("Source Face", &Font::mSourceFace, CopyPolicy::Shallow, PropertyFlags::Editor_Only);
-        c->addProperty("Bake Settings", &Font::mBakeSettings, CopyPolicy::Shallow, PropertyFlags::Editor_Only);
+        c->addProperty("Source Face", &Font::mSourceFace, CopyPolicy::Shallow, PropertyFlags::Edit_Only);
+        c->addProperty("Bake Settings", &Font::mBakeSettings, CopyPolicy::Shallow, PropertyFlags::Edit_Only);
         return c;
     }
 }

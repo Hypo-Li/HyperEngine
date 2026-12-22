@@ -1,4 +1,7 @@
-#include "SceneView.h"
+#include <Renderer/SceneView.h>
+
+#include <algorithm>
+#include <cmath>
 
 namespace hyp
 {
@@ -6,6 +9,11 @@ namespace hyp
 
     namespace
     {
+        // 近零的包围球多半没有被正确设置, 不能代表物体在屏幕上的大小
+        constexpr double kScreenCullMinSphereRadius = 0.01;
+
+        constexpr double kScreenCullIgnoreDistance = 1.0;
+
         // view matrix 是从世界到 view 空间的刚体变换的逆(R^T, -R^T*t 那种形式), 相机在世界空间的
         // 原点可以直接从它的行/列反解出来, 不需要真的求一次逆矩阵——CameraProxy/CSM 都用这个
         // 提取当前帧和上一帧的相机原点, 提出来避免两处各写一遍。
@@ -55,6 +63,8 @@ namespace hyp
         float4 viewport,
         HString finalRTName,
         OutputRouting outputRouting,
+        float minScreenRadius,
+        const std::optional<CullingFrustum>& frustumOverride,
         float2 jitterOffset,
         const std::optional<double4x4>& prevViewMatrix,
         const std::optional<float4x4>& prevProjectionMatrix,
@@ -65,7 +75,8 @@ namespace hyp
         mRenderMask(renderMask),
         mWorldToViewRot(float3x4(viewMatrix)),
         mProjectionMatrix(projectionMatrix),
-        mFrustum(double4x4(projectionMatrix) * viewMatrix),
+        mViewToClipUnjittered(unjitterProjectionMatrix(projectionMatrix)),
+        mFrustum(frustumOverride ? *frustumOverride : double4x4(mViewToClipUnjittered) * viewMatrix),
         mViewport(viewport),
         mFinalRTName(finalRTName),
         mOutputRouting(outputRouting),
@@ -74,34 +85,33 @@ namespace hyp
         mPrevProjectionMatrix(prevProjectionMatrix.value_or(projectionMatrix)),
         mPreExposure(preExposure),
         mPrevPreExposure(prevPreExposure),
-        mViewToClip(unjitterProjectionMatrix(projectionMatrix))
+        mScreenRadiusScale(std::max(0.5f * std::abs(projectionMatrix[0][0]), 0.5f * std::abs(projectionMatrix[1][1]))),
+        mMinScreenRadiusSquared(minScreenRadius > 0.0f && minScreenRadius <= 1.0f ? minScreenRadius * minScreenRadius : 0.0f)
     {
         mCameraOrigin = extractCameraOrigin(viewMatrix);
         mPrevCameraOrigin = extractCameraOrigin(prevViewMatrix.value_or(viewMatrix));
     }
 
-    SceneView::SceneView(
-        uint32_t viewId,
-        uint32_t cullingMask,
-        uint32_t renderMask,
-        const double4x4& viewMatrix,
-        const float4x4& projectionMatrix,
-        const Frustumd& cullingFrustum,
-        float4 viewport,
-        HString finalRTName,
-        OutputRouting outputRouting
-    ) : SceneView(
-        viewId,
-        cullingMask,
-        renderMask,
-        viewMatrix,
-        projectionMatrix,
-        viewport,
-        finalRTName,
-        outputRouting
-    )
+    bool SceneView::isScreenSizeCulled(const Sphered& bounds) const noexcept
     {
-        mFrustum = cullingFrustum;
+        if (mMinScreenRadiusSquared <= 0.0f)
+            return false;
+
+        const double radius = bounds.getRadius();
+        if (radius < kScreenCullMinSphereRadius)
+            return false;
+
+        double distanceSquared = 1.0;
+        if (mProjectionMatrix[2][3] != 0.0)
+        {
+            const double3 offset = bounds.getCenter() - mCameraOrigin;
+            distanceSquared = Math::dot(offset, offset);
+            if (std::sqrt(distanceSquared) - radius < kScreenCullIgnoreDistance)
+                return false;
+        }
+
+        const double projectedRadius = static_cast<double>(mScreenRadiusScale) * radius;
+        return projectedRadius * projectedRadius < static_cast<double>(mMinScreenRadiusSquared) * distanceSquared;
     }
 
     ViewData SceneView::makeViewData() const noexcept
@@ -111,8 +121,8 @@ namespace hyp
         viewData.cameraOrigin.fromDouble3(mCameraOrigin);
         viewData.viewToClip = mProjectionMatrix;
         viewData.clipToView = glm::inverse(mProjectionMatrix);
-        viewData.viewToClipUnjittered = mViewToClip;
-        viewData.clipToViewUnjittered = glm::inverse(mViewToClip);
+        viewData.viewToClipUnjittered = mViewToClipUnjittered;
+        viewData.clipToViewUnjittered = glm::inverse(mViewToClipUnjittered);
         viewData.viewport = mViewport;
         viewData.resolution = float4(mViewport.z, mViewport.w, 1.0f / mViewport.z, 1.0f / mViewport.w);
         viewData.jitterOffset = float4(mJitterOffset, 0.0f, 0.0f);
@@ -175,7 +185,7 @@ namespace hyp
         mBindGroup->update({ &entry, 1 });
     }
 
-    TRef<rhi::BindGroupLayout> ViewDataManager::createBindGroupLayout(BindGroupLayoutCache& cache)
+    TRefCountPtr<rhi::BindGroupLayout> ViewDataManager::createBindGroupLayout(BindGroupLayoutCache& cache)
     {
         rhi::BindGroupLayoutEntry viewDataEntry;
         viewDataEntry.binding = 0;

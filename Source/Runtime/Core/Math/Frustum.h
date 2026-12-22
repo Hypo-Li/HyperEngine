@@ -46,8 +46,8 @@ namespace hyp
 
             {
                 // Left Plane (Row3 + Row0)
-                float3 normal = float3(m03 + m00, m13 + m10, m23 + m20);
-                float invLength = 1.0f / Math::length(normal);
+                TVector3<T> normal = TVector3<T>(m03 + m00, m13 + m10, m23 + m20);
+                T invLength = T(1) / Math::length(normal);
                 mPlanes[0] = TPlane<T>(
                     normal * invLength,
                     (m33 + m30) * invLength
@@ -56,8 +56,8 @@ namespace hyp
 
             {
                 // Right Plane (Row3 - Row0)
-                float3 normal = float3(m03 - m00, m13 - m10, m23 - m20);
-                float invLength = 1.0f / Math::length(normal);
+                TVector3<T> normal = TVector3<T>(m03 - m00, m13 - m10, m23 - m20);
+                T invLength = T(1) / Math::length(normal);
                 mPlanes[1] = TPlane<T>(
                     normal * invLength,
                     (m33 - m30) * invLength
@@ -66,8 +66,8 @@ namespace hyp
 
             {
                 // Bottom Plane (Row3 + Row1)
-                float3 normal = float3(m03 + m01, m13 + m11, m23 + m21);
-                float invLength = 1.0f / Math::length(normal);
+                TVector3<T> normal = TVector3<T>(m03 + m01, m13 + m11, m23 + m21);
+                T invLength = T(1) / Math::length(normal);
                 mPlanes[2] = TPlane<T>(
                     normal * invLength,
                     (m33 + m31) * invLength
@@ -76,8 +76,8 @@ namespace hyp
 
             {
                 // Top Plane (Row3 - Row1)
-                float3 normal = float3(m03 - m01, m13 - m11, m23 - m21);
-                float invLength = 1.0f / Math::length(normal);
+                TVector3<T> normal = TVector3<T>(m03 - m01, m13 - m11, m23 - m21);
+                T invLength = T(1) / Math::length(normal);
                 mPlanes[3] = TPlane<T>(
                     normal * invLength,
                     (m33 - m31) * invLength
@@ -87,8 +87,8 @@ namespace hyp
             {
                 // 针对 [0, 1] 范围的深度平面
                 // 平面 A (z=w): 在普通矩阵中是 Far，在 Reversed-Z 中是 Near
-                float3 normal = float3(m03 - m02, m13 - m12, m23 - m22);
-                float invLength = 1.0f / Math::length(normal);
+                TVector3<T> normal = TVector3<T>(m03 - m02, m13 - m12, m23 - m22);
+                T invLength = T(1) / Math::length(normal);
                 mPlanes[4] = TPlane<T>(
                     normal * invLength,
                     (m33 - m32) * invLength
@@ -97,8 +97,8 @@ namespace hyp
 
             {
                 // 平面 B (z=0): 在普通矩阵中是 Near，在 Reversed-Z 中是 Far
-                float3 normal = float3(m02, m12, m22);
-                float invLength = 1.0f / Math::length(normal);
+                TVector3<T> normal = TVector3<T>(m02, m12, m22);
+                T invLength = T(1) / Math::length(normal);
                 mPlanes[5] = TPlane<T>(
                     normal * invLength,
                     m32 * invLength
@@ -108,7 +108,7 @@ namespace hyp
             if (std::isnan(glm::length(mPlanes[5].getNormal())))
             {
                 mPlanes[5] = TPlane<T>(
-                    float3(0, 0, 0),
+                    TVector3<T>(0),
                     std::numeric_limits<T>::max()
                 );
             }
@@ -121,7 +121,7 @@ namespace hyp
 
             for (const auto& plane : mPlanes)
             {
-                const TVector3<T> normal = static_cast<TVector3<T>>(plane.getNormal());
+                const TVector3<T>& normal = plane.getNormal();
 
                 // 计算投影半径 r
                 const T r = extent.x * std::abs(normal.x) +
@@ -144,7 +144,7 @@ namespace hyp
 
             for (const auto& plane : mPlanes)
             {
-                const TVector3<T> normal = static_cast<TVector3<T>>(plane.getNormal());
+                const TVector3<T>& normal = plane.getNormal();
                 const T distance = plane.getDistance();
 
                 if (Math::dot(normal, center) + distance < -radius)
@@ -251,8 +251,8 @@ namespace hyp
 
             TPlane<T> planes[6];
             {
-                float3 normal = float3(m03 + m00, m13 + m10, m23 + m20);
-                float invLength = 1.0f / Math::length(normal);
+                TVector3<T> normal = TVector3<T>(m03 + m00, m13 + m10, m23 + m20);
+                T invLength = T(1) / Math::length(normal);
                 planes[0] = TPlane<T>(
                     normal * invLength,
                     (m33 + m30) * invLength
@@ -260,8 +260,8 @@ namespace hyp
             }
 
             {
-                float3 normal = float3(m03 - m00, m13 - m10, m23 - m20);
-                float invLength = 1.0f / Math::length(normal);
+                TVector3<T> normal = TVector3<T>(m03 - m00, m13 - m10, m23 - m20);
+                T invLength = T(1) / Math::length(normal);
                 planes[1] = TPlane<T>(
                     normal * invLength,
                     (m33 - m30) * invLength
@@ -269,8 +269,8 @@ namespace hyp
             }
 
             {
-                float3 normal = float3(m03 + m01, m13 + m11, m23 + m21);
-                float invLength = 1.0f / Math::length(normal);
+                TVector3<T> normal = TVector3<T>(m03 + m01, m13 + m11, m23 + m21);
+                T invLength = T(1) / Math::length(normal);
                 planes[2] = TPlane<T>(
                     normal * invLength,
                     (m33 + m31) * invLength
@@ -278,8 +278,8 @@ namespace hyp
             }
 
             {
-                float3 normal = float3(m03 - m01, m13 - m11, m23 - m21);
-                float invLength = 1.0f / Math::length(normal);
+                TVector3<T> normal = TVector3<T>(m03 - m01, m13 - m11, m23 - m21);
+                T invLength = T(1) / Math::length(normal);
                 planes[3] = TPlane<T>(
                     normal * invLength,
                     (m33 - m31) * invLength
@@ -287,8 +287,8 @@ namespace hyp
             }
 
             {
-                float3 normal = float3(m03 - m02, m13 - m12, m23 - m22);
-                float invLength = 1.0f / Math::length(normal);
+                TVector3<T> normal = TVector3<T>(m03 - m02, m13 - m12, m23 - m22);
+                T invLength = T(1) / Math::length(normal);
                 planes[4] = TPlane<T>(
                     normal * invLength,
                     (m33 - m32) * invLength
@@ -296,8 +296,8 @@ namespace hyp
             }
 
             {
-                float3 normal = float3(m02, m12, m22);
-                float invLength = 1.0f / Math::length(normal);
+                TVector3<T> normal = TVector3<T>(m02, m12, m22);
+                T invLength = T(1) / Math::length(normal);
                 planes[5] = TPlane<T>(
                     normal * invLength,
                     m32 * invLength
@@ -307,7 +307,7 @@ namespace hyp
             if (std::isnan(glm::length(planes[5].getNormal())))
             {
                 planes[5] = TPlane<T>(
-                    float3(0, 0, 0),
+                    TVector3<T>(0),
                     std::numeric_limits<T>::max()
                 );
             }
@@ -471,12 +471,19 @@ namespace hyp
         }
 
     private:
-        alignas(32) float mPlaneX[8];
-        alignas(32) float mPlaneY[8];
-        alignas(32) float mPlaneZ[8];
+        alignas(32) T mPlaneX[8];
+        alignas(32) T mPlaneY[8];
+        alignas(32) T mPlaneZ[8];
         alignas(32) T mPlaneD[8];
     };
 
     using Frustumf = TFrustum<float>;
     using Frustumd = TFrustum<double>;
+
+#define FRUSTUM_SIMD
+#ifdef FRUSTUM_SIMD
+    using CullingFrustum = TFrustumSIMD<double>;
+#else
+    using CullingFrustum = TFrustum<double>;
+#endif
 }

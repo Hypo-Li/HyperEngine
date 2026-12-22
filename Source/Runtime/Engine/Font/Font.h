@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../Texture/Texture2DArray.h"
 
 #include <Core/Common/BulkData.h>
@@ -22,7 +23,7 @@ namespace hyp
         Mtsdf,
     };
 
-    template <> Type* Reflection::createType<FontSdfType>();
+    template <> HYP_API Type* Reflection::createType<FontSdfType>();
 
     PixelFormat getFontPagePixelFormat(FontSdfType sdfType) noexcept;
 
@@ -41,7 +42,7 @@ namespace hyp
         float advance = 0.0f;
     };
 
-    template <> Type* Reflection::createType<FontGlyph>();
+    template <> HYP_API Type* Reflection::createType<FontGlyph>();
 
     // adjust 单位 em, 加到 left 的 advance 上
     struct FontKerningPair
@@ -51,7 +52,7 @@ namespace hyp
         float adjust = 0.0f;
     };
 
-    template <> Type* Reflection::createType<FontKerningPair>();
+    template <> HYP_API Type* Reflection::createType<FontKerningPair>();
 
     struct FontCharsetRange
     {
@@ -59,7 +60,7 @@ namespace hyp
         uint32_t last = 0;
     };
 
-    template <> Type* Reflection::createType<FontCharsetRange>();
+    template <> HYP_API Type* Reflection::createType<FontCharsetRange>();
 
     struct FontBakeSettings
     {
@@ -83,14 +84,14 @@ namespace hyp
         std::string charsExtensions = ".txt";
     };
 
-    template <> Type* Reflection::createType<FontBakeSettings>();
+    template <> HYP_API Type* Reflection::createType<FontBakeSettings>();
 
     struct FontBakeResult;
 
-    uint32_t clampFontBakePpem(uint32_t ppem) noexcept;
+    HYP_API uint32_t clampFontBakePpem(uint32_t ppem) noexcept;
 
     // 非法字节序列直接跳过, 不报错
-    std::vector<uint32_t> decodeUtf8(std::string_view text);
+    HYP_API std::vector<uint32_t> decodeUtf8(std::string_view text);
 
     class IFontListener
     {
@@ -101,7 +102,7 @@ namespace hyp
         ~IFontListener() = default;
     };
 
-    class Font : public Object
+    class HYP_API Font : public Object
     {
         REFLECT_CLASS(Font)
     public:
@@ -139,7 +140,7 @@ namespace hyp
         // 数组的第 i 层就是 FontGlyph::page == i 的那一页
         Texture2DArray* getPages() const noexcept
         {
-            return mPages.get();
+            return mPages;
         }
 
         float getAscent() const noexcept
@@ -215,7 +216,7 @@ namespace hyp
     private:
         void notifyChanged();
 
-        TRef<Texture2DArray> mPages;
+        Texture2DArray* mPages = nullptr;
         std::vector<FontGlyph> mGlyphs;
         FontGlyph mNotdefGlyph;
         std::vector<FontKerningPair> mKerning;
@@ -233,5 +234,5 @@ namespace hyp
         std::vector<IFontListener*> mListeners;
     };
 
-    template <> Type* Reflection::createType<Font>();
+    template <> HYP_API Type* Reflection::createType<Font>();
 }

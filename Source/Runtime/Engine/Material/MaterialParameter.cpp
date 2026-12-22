@@ -9,7 +9,7 @@ namespace hyp
     template <> Type* Reflection::createType<SampledTexture2D>()
     {
         auto s = new TStructure<SampledTexture2D>("SampledTexture2D");
-        s->addProperty("Texture", &SampledTexture2D::texture);
+        s->addProperty("Texture", &SampledTexture2D::texture)->addAttribute(attr::AssetPicker{});
         s->addProperty("Sample State Override", &SampledTexture2D::sampleStateOverride);
         return s;
     }
@@ -17,7 +17,7 @@ namespace hyp
     template <> Type* Reflection::createType<SampledTexture2DArray>()
     {
         auto s = new TStructure<SampledTexture2DArray>("SampledTexture2DArray");
-        s->addProperty("Texture", &SampledTexture2DArray::texture);
+        s->addProperty("Texture", &SampledTexture2DArray::texture)->addAttribute(attr::AssetPicker{});
         s->addProperty("Sample State Override", &SampledTexture2DArray::sampleStateOverride);
         return s;
     }
@@ -25,7 +25,7 @@ namespace hyp
     template <> Type* Reflection::createType<SampledTexture3D>()
     {
         auto s = new TStructure<SampledTexture3D>("SampledTexture3D");
-        s->addProperty("Texture", &SampledTexture3D::texture);
+        s->addProperty("Texture", &SampledTexture3D::texture)->addAttribute(attr::AssetPicker{});
         s->addProperty("Sample State Override", &SampledTexture3D::sampleStateOverride);
         return s;
     }
@@ -33,7 +33,7 @@ namespace hyp
     template <> Type* Reflection::createType<SampledTextureCube>()
     {
         auto s = new TStructure<SampledTextureCube>("SampledTextureCube");
-        s->addProperty("Texture", &SampledTextureCube::texture);
+        s->addProperty("Texture", &SampledTextureCube::texture)->addAttribute(attr::AssetPicker{});
         s->addProperty("Sample State Override", &SampledTextureCube::sampleStateOverride);
         return s;
     }
@@ -41,7 +41,7 @@ namespace hyp
     template <> Type* Reflection::createType<SampledFont>()
     {
         auto s = new TStructure<SampledFont>("SampledFont");
-        s->addProperty("Font", &SampledFont::font);
+        s->addProperty("Font", &SampledFont::font)->addAttribute(attr::AssetPicker{});
         return s;
     }
 
@@ -81,7 +81,7 @@ namespace hyp
         {
             if (parameter.value.getType() == MaterialParameterType::Font)
             {
-                const Font& font = *parameter.value.get<SampledFont>().font.get();
+                const Font& font = *parameter.value.get<SampledFont>().font;
                 Texture2DArray& pages = *font.getPages();
                 const FontParameterNames names = makeFontParameterNames(parameter.name);
 
@@ -112,7 +112,7 @@ namespace hyp
                     using ValueType = std::decay_t<decltype(value)>;
                     if constexpr (is_sampled_texture_v<ValueType>)
                     {
-                        outTextureBindings.emplace_back(makeTextureBinding(*value.texture.get(), value.sampleStateOverride));
+                        outTextureBindings.emplace_back(makeTextureBinding(*value.texture, value.sampleStateOverride));
                     }
                     else if constexpr (!std::is_same_v<ValueType, SampledFont>)
                     {

@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Type.h"
 
 #include <type_traits>
@@ -18,6 +19,9 @@
 
 namespace hyp
 {
+    template <typename T>
+    struct TSpecialReflector;
+
     template <class T, template<class...> class U>
     constexpr bool is_instance_of_v = std::false_type{};
 
@@ -56,7 +60,7 @@ namespace hyp
         std::is_same_v<T, HString> ||
         std::is_same_v<T, BulkData>;
 
-    class Special : public Type
+    class HYP_TYPE_API Special : public Type
     {
     public:
         enum class Case
@@ -74,8 +78,8 @@ namespace hyp
             StdVector,
 
             HypHString,
-            BulkData,
-            HypSoftRef,
+            HypBulkData,
+            HypObjSoftRef,
         };
 
         Case getCase() const
@@ -88,5 +92,15 @@ namespace hyp
             Type(name, size, Kind::Special), mCase(caze) {}
 
         Case mCase;
+    };
+
+    template <typename T>
+    struct TSpecialReflector
+    {
+        static Type* create()
+        {
+            static_assert(!sizeof(T*), "T is an unreflectable type.");
+            return nullptr;
+        }
     };
 }

@@ -1,8 +1,8 @@
 #pragma once
-#include <RenderBase/RangeTable.h>
-#include <RenderBase/StagingAllocator.h>
+#include <RenderBase/GpuResource/RangeTable.h>
+#include <RenderBase/GpuResource/StagingAllocator.h>
 
-#include <Core/Common/Refable.h>
+#include <Core/Common/RefCounted.h>
 #include <Core/Math/Matrix.h>
 #include <RHI/Buffer.h>
 #include <RHI/BindGroup.h>
@@ -23,6 +23,7 @@ namespace hyp
     };
 
     // 每个蒙皮实例占一个槽位, 槽位里是一对相邻区间交替当 current/prev, 以及帧边界的收尾状态。
+    // 蒙皮网格的顶点布局绑定组由本类持有: 其中的 InstanceData、索引缓冲和 MeshInstanceData 是 SceneProxy 的缓冲, 创建时传入。
     class SkinningManager
     {
     public:
@@ -40,7 +41,12 @@ namespace hyp
         };
 
         // matrixCapacity 是所有蒙皮实例骨骼数之和的上限, 物理表大小为它的两倍
-        SkinningManager(RenderBackend& renderBackend, uint32_t matrixCapacity);
+        SkinningManager(
+            RenderBackend& renderBackend,
+            uint32_t matrixCapacity,
+            std::span<const rhi::Buffer* const> sceneBuffers);
+
+        ~SkinningManager();
 
         SkinningManager(const SkinningManager&) = delete;
         SkinningManager& operator=(const SkinningManager&) = delete;
@@ -71,6 +77,15 @@ namespace hyp
             return *mMatrixTable.getBuffer();
         }
 
+        const rhi::BindGroup& getBindGroup() const noexcept
+        {
+            return *mBindGroup;
+        }
+
+        // 蒙皮网格的顶点布局绑定组里的全部缓冲条目: InstanceData、索引、MeshInstanceData、骨骼矩阵
+        std::vector<const rhi::Buffer*> getBuffers(
+            std::span<const rhi::Buffer* const> sceneBuffers) const;
+
     private:
         struct Slot
         {
@@ -91,7 +106,9 @@ namespace hyp
         static uint32_t getPrevBase(const Slot& slot) noexcept;
 
     private:
+        RenderBackend& mRenderBackend;
         TRangeTable<float3x4> mMatrixTable;
+        TRefCountPtr<rhi::BindGroup> mBindGroup;
         std::vector<Slot> mSlots;
         std::vector<uint32_t> mFreeSlots;
         std::vector<uint32_t> mActiveSlots; // updatedThisFrame 或 updatedLastFrame 的槽位

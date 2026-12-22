@@ -545,30 +545,7 @@ namespace hyp::lang
 
         std::size_t innermostScopeAt(const SymbolIndex& index, std::uint32_t byteOffset)
         {
-            if (index.scopes.empty())
-                return 0;
-
-            std::size_t current = 0;
-            while (!index.scopes[current].children.empty())
-            {
-                const std::vector<std::size_t>& children = index.scopes[current].children;
-                auto child = std::upper_bound(
-                    children.begin(),
-                    children.end(),
-                    byteOffset,
-                    [&index](std::uint32_t position, std::size_t childIndex)
-                    {
-                        return position < index.scopes[childIndex].range.startByte;
-                    }
-                );
-                if (child == children.begin())
-                    break;
-                --child;
-                if (!index.scopes[*child].range.contains(byteOffset))
-                    break;
-                current = *child;
-            }
-            return current;
+            return findInnermostScope(index.scopes, byteOffset);
         }
 
         const Symbol* resolveVisibleSymbol(
@@ -578,23 +555,12 @@ namespace hyp::lang
             std::optional<SymbolKind> requiredKind = std::nullopt
         )
         {
-            if (index.scopes.empty())
-                return nullptr;
-
-            std::optional<std::size_t> scopeIndex = innermostScopeAt(index, byteOffset);
-            while (scopeIndex)
-            {
-                const Scope& scope = index.scopes[*scopeIndex];
-                for (auto symbol = scope.symbols.rbegin(); symbol != scope.symbols.rend(); ++symbol)
+            return resolveScopedSymbol(index.scopes, name, byteOffset,
+                [requiredKind](const Symbol& symbol, std::size_t scopeIndex, std::uint32_t position)
                 {
-                    if (symbol->name != name || (requiredKind && symbol->kind != *requiredKind))
-                        continue;
-                    if (symbol->external || *scopeIndex == 0 || symbol->declaration.startByte <= byteOffset)
-                        return &*symbol;
-                }
-                scopeIndex = scope.parent;
-            }
-            return nullptr;
+                    return (!requiredKind || symbol.kind == *requiredKind) &&
+                        (symbol.external || scopeIndex == 0 || symbol.declaration.startByte <= position);
+                });
         }
 
         void collectSemanticUsages(

@@ -1,6 +1,7 @@
 #include "TransformPanel.h"
 #include "../ComponentRef.h"
-#include "../Inspector.h"
+#include <Engine/Component/Prefab/PrefabInstance.h>
+#include "../MainEditor/Inspector.h"
 
 #include <Engine/Context.h>
 #include <Engine/Framework/Entity.h>
@@ -13,8 +14,14 @@
 #include <HypImGui/ImGuiWidgets.h>
 
 #include <imgui.h>
+#include <imgui_internal.h>
+#include <imgui_stdlib.h>
 
 #include <cmath>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
 
 namespace hyp::ed
 {
@@ -25,6 +32,145 @@ namespace hyp::ed
         // Transform 不是 Component, 用不上 ComponentRef, 但"稳定身份 + 现查"这个道理跟
         // ComponentRef 是一样的——直接复用 EntityRef(它已经处理了 Entity 挂在 Scene 还是
         // Prefab 模板里这两种情况), 现查出 Entity 再取它的 Transform。
+        struct PrefabTransformRef
+        {
+            Guid instanceId;
+            Guid templateId;
+
+            static PrefabTransformRef capture(Transform& transform)
+            {
+                Entity* entity = static_cast<Entity*>(transform.getOwner());
+                if (!entity || !entity->getScene() || entity->getComponent<PrefabInstance>())
+                    return {};
+                for (Entity* ancestor = entity->getParent(); ancestor; ancestor = ancestor->getParent())
+                {
+                    PrefabInstance* instance = ancestor->getComponent<PrefabInstance>();
+                    if (!instance)
+                        continue;
+                    if (auto id = instance->findTemplateTransformId(entity))
+                        return { instance->getGuid(), *id };
+                    break;
+                }
+                return {};
+            }
+
+            bool get(HString name) const
+            {
+                auto* instance = instanceId.isValid()
+                    ? static_cast<PrefabInstance*>(PrefabInstance::staticClass()->findByGuid(instanceId)) : nullptr;
+                return instance && instance->isOverridden(templateId, name);
+            }
+
+            void set(HString name, bool value) const
+            {
+                auto* instance = instanceId.isValid()
+                    ? static_cast<PrefabInstance*>(PrefabInstance::staticClass()->findByGuid(instanceId)) : nullptr;
+                if (!instance)
+                    return;
+                if (value)
+                    instance->addOverride(templateId, name);
+                else
+                    instance->removeOverride(templateId, name);
+            }
+        };
+
+        void drawTransformOverride(PrefabTransformRef prefab, HString property, std::function<void()>& deferredAction)
+        {
+            if (!prefab.get(property))
+                return;
+            ImGuiTable* table = ImGui::GetCurrentTable();
+            if (!table)
+                return;
+            const float x = table->OuterRect.Min.x;
+            const float y = table->RowPosY1;
+            const float rowHeight = GetCurrentPropertyRowHeight();
+            const ImVec2 clipMin(x, std::max(y, table->InnerClipRect.Min.y));
+            const ImVec2 clipMax(x + 3.0f, std::min(y + rowHeight, table->InnerClipRect.Max.y));
+            if (clipMax.y > clipMin.y)
+            {
+                ImDrawList* drawList = ImGui::GetWindowDrawList();
+                drawList->PushClipRect(clipMin, clipMax, false);
+                drawList->AddRectFilled(ImVec2(x, y), ImVec2(x + 3.0f, y + rowHeight), IM_COL32(102, 179, 255, 255));
+                drawList->PopClipRect();
+            }
+
+            ImGui::PushID(property.toCString());
+            if (ImGui::IsWindowHovered() &&
+                ImGui::IsMouseHoveringRect(ImVec2(x, y),
+                    ImVec2(table->OuterRect.Max.x, y + GetCurrentPropertyRowHeight()), false) &&
+                ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+                ImGui::OpenPopup("PrefabTransformActions");
+            if (ImGui::BeginPopup("PrefabTransformActions"))
+            {
+                if (ImGui::MenuItem("Revert to Prefab"))
+                    deferredAction = [prefab, property]()
+                    {
+                        auto* instance = static_cast<PrefabInstance*>(PrefabInstance::staticClass()->findByGuid(prefab.instanceId));
+                        if (!instance || !instance->revertOverride(prefab.templateId, property))
+                            LOG_WARN("Failed to revert Prefab property {}", property.toStringView());
+                    };
+                if (ImGui::MenuItem("Apply to Prefab"))
+                    deferredAction = [prefab, property]()
+                    {
+                        auto* instance = static_cast<PrefabInstance*>(PrefabInstance::staticClass()->findByGuid(prefab.instanceId));
+                        if (!instance || !instance->applySingleOverride(prefab.templateId, property))
+                            LOG_WARN("Failed to apply Prefab property {}", property.toStringView());
+                    };
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+        }
+
+        template <typename T>
+        struct TransformEditValue
+        {
+            T value;
+            bool overridden;
+            bool operator==(const TransformEditValue&) const = default;
+        };
+
+        template <typename T, typename Setter>
+        void trackTransformGesture(UndoStack& stack, const char* label, const T& before,
+            const T& after, bool changed, Setter setter, PrefabTransformRef prefab, HString property)
+        {
+            static std::unordered_map<ImGuiID, TransformEditValue<T>> gestures;
+            bool oldOverride = prefab.get(property);
+            auto apply = [setter, prefab, property](const TransformEditValue<T>& value)
+            {
+                setter(value.value);
+                prefab.set(property, value.overridden);
+            };
+            const ImGuiID id = ImGui::GetItemID();
+            if (ImGui::IsItemActivated())
+                gestures.insert_or_assign(id, TransformEditValue<T>{ before, oldOverride });
+            auto it = gestures.find(id);
+            if (it != gestures.end() && ImGui::IsKeyPressed(ImGuiKey_Escape) &&
+                (ImGui::IsItemActive() || ImGui::IsItemDeactivated()))
+            {
+                apply(it->second);
+                gestures.erase(it);
+                return;
+            }
+            stack.trackGesture(label, TransformEditValue<T>{ before, oldOverride },
+                TransformEditValue<T>{ after, changed || oldOverride }, apply);
+            if (changed)
+                apply(TransformEditValue<T>{ after, true });
+            if (ImGui::IsItemDeactivated())
+                gestures.erase(id);
+        }
+
+        template <typename T, typename Setter>
+        void resetTransformValue(UndoStack& stack, const char* label, const T& before,
+            const T& after, Setter setter, PrefabTransformRef prefab, HString property)
+        {
+            const bool wasOverridden = prefab.get(property);
+            setter(after);
+            prefab.set(property, true);
+            stack.push(label,
+                [setter, before, prefab, property, wasOverridden]() { setter(before); prefab.set(property, wasOverridden); },
+                [setter, after, prefab, property]() { setter(after); prefab.set(property, true); });
+        }
+
         struct TransformRef
         {
             EntityRef entityRef;
@@ -55,6 +201,11 @@ namespace hyp::ed
             return after;
         }
 
+        HString makeSocketName(const std::string& text)
+        {
+            return text.empty() ? HString() : HString(std::string_view(text));
+        }
+
         bool IsDescendantOf(Transform& transform, Transform& ancestor)
         {
             for (Transform* parent = transform.getParent(); parent; parent = parent->getParent())
@@ -74,7 +225,8 @@ namespace hyp::ed
         mUndoStack(undoStack),
         mInspector(inspector),
         mRotationCacheSpace(space),
-        mRotationCache(space == TransformSpace::World ? transform.getWorldRotationEuler() : transform.getLocalRotationEuler())
+        mRotationCache(space == TransformSpace::World ? transform.getWorldRotationEuler() : transform.getLocalRotationEuler()),
+        mSyncedVersion(transform.getChangeVersion())
     {
     }
 
@@ -84,17 +236,22 @@ namespace hyp::ed
         mRotationCache = (sourceWasWorldSpace == currentWorldSpace)
             ? euler
             : (currentWorldSpace ? mTransform.getWorldRotationEuler() : mTransform.getLocalRotationEuler());
+        mSyncedVersion = mTransform.getChangeVersion();
     }
 
     void TransformPanel::refreshRotationCache() noexcept
     {
         bool worldSpace = mSpace == TransformSpace::World;
         mRotationCache = worldSpace ? mTransform.getWorldRotationEuler() : mTransform.getLocalRotationEuler();
+        mSyncedVersion = mTransform.getChangeVersion();
     }
 
     void TransformPanel::onDraw()
     {
         Window& window = Context::get().getInputSystem().getWindow();
+
+        if (mTransform.getChangeVersion() != mSyncedVersion)
+            refreshRotationCache();
 
         if (!BeginPropertyTable("TransformProperties", ImGuiTableFlags_BordersInnerH))
         {
@@ -110,8 +267,11 @@ namespace hyp::ed
 
         const bool worldSpace = mSpace == TransformSpace::World;
         TransformRef transformRef = TransformRef::capture(mTransform);
+        PrefabTransformRef prefabRef = PrefabTransformRef::capture(mTransform);
+        std::function<void()> deferredAction;
 
         BeginPropertyRow("Position");
+        drawTransformOverride(prefabRef, "Local Position"_hs, deferredAction);
         double3 position = worldSpace
             ? mTransform.getWorldPosition()
             : mTransform.getLocalPosition();
@@ -132,24 +292,22 @@ namespace hyp::ed
             ImGuiDataType_Double,
             &position.x,
             3,
-            0.05f,
+            0.01f,
             nullptr,
             nullptr,
             kScalarFormat);
         CaptureCursorDuringDrag(window);
-        mUndoStack.trackGesture("Change Position"_hs, positionBeforeWidget, position, applyPosition);
-        if (positionChanged)
-            applyPosition(position);
+        trackTransformGesture(mUndoStack, "Change Position", positionBeforeWidget, position,
+            positionChanged, applyPosition, prefabRef, "Local Position"_hs);
         double3 positionBeforeReset = position;
         if (DrawPropertyReset("Position", position, double3(0.0)))
         {
-            applyPosition(position);
-            mUndoStack.push("Reset Position"_hs,
-                [applyPosition, positionBeforeReset]() { applyPosition(positionBeforeReset); },
-                [applyPosition, position]() { applyPosition(position); });
+            resetTransformValue(mUndoStack, "Reset Position", positionBeforeReset, position,
+                applyPosition, prefabRef, "Local Position"_hs);
         }
 
         BeginPropertyRow("Rotation");
+        drawTransformOverride(prefabRef, "Local Rotation"_hs, deferredAction);
         if (mRotationCacheSpace != mSpace)
         {
             mRotationCacheSpace = mSpace;
@@ -182,24 +340,22 @@ namespace hyp::ed
         bool rotationChanged = ImGui::DragFloat3(
             "##Rotation",
             &rotation.x,
-            0.25f,
+            0.1f,
             0.0f,
             0.0f,
             kScalarFormat);
         CaptureCursorDuringDrag(window);
-        mUndoStack.trackGesture("Change Rotation"_hs, rotationBeforeWidget, rotation, applyRotation);
-        if (rotationChanged)
-            applyRotation(rotation);
+        trackTransformGesture(mUndoStack, "Change Rotation", rotationBeforeWidget, rotation,
+            rotationChanged, applyRotation, prefabRef, "Local Rotation"_hs);
         float3 rotationBeforeReset = rotation;
         if (DrawPropertyReset("Rotation", rotation, float3(0.0f)))
         {
-            applyRotation(rotation);
-            mUndoStack.push("Reset Rotation"_hs,
-                [applyRotation, rotationBeforeReset]() { applyRotation(rotationBeforeReset); },
-                [applyRotation, rotationAfterReset = rotation]() { applyRotation(rotationAfterReset); });
+            resetTransformValue(mUndoStack, "Reset Rotation", rotationBeforeReset, rotation,
+                applyRotation, prefabRef, "Local Rotation"_hs);
         }
 
         BeginPropertyRow("Scale");
+        drawTransformOverride(prefabRef, "Local Scale"_hs, deferredAction);
         float3 scale = worldSpace
             ? mTransform.getWorldScale()
             : mTransform.getLocalScale();
@@ -221,16 +377,13 @@ namespace hyp::ed
         CaptureCursorDuringDrag(window);
         if (scaleChanged && mScaleLocked)
             scale = applyProportionalScale(scaleBeforeWidget, scale);
-        mUndoStack.trackGesture("Change Scale"_hs, scaleBeforeWidget, scale, applyScale);
-        if (scaleChanged)
-            applyScale(scale);
+        trackTransformGesture(mUndoStack, "Change Scale", scaleBeforeWidget, scale,
+            scaleChanged, applyScale, prefabRef, "Local Scale"_hs);
         float3 scaleBeforeReset = scale;
         if (DrawPropertyReset("Scale", scale, float3(1.0f)))
         {
-            applyScale(scale);
-            mUndoStack.push("Reset Scale"_hs,
-                [applyScale, scaleBeforeReset]() { applyScale(scaleBeforeReset); },
-                [applyScale, scale]() { applyScale(scale); });
+            resetTransformValue(mUndoStack, "Reset Scale", scaleBeforeReset, scale,
+                applyScale, prefabRef, "Local Scale"_hs);
         }
 
         // 锁图标画在 Property 列的 "Scale" 标签后面, 必须等上面的 DragFloat3 和 trackGesture 都
@@ -242,6 +395,33 @@ namespace hyp::ed
         if (TextOnlyButton(lockIcon))
             mScaleLocked = !mScaleLocked;
 
+        BeginPropertyRow("Socket Name");
+        drawTransformOverride(prefabRef, "Socket Name"_hs, deferredAction);
+        const HString currentSocketName = mTransform.getSocketName();
+        std::string socketName = currentSocketName.empty() ? std::string() : std::string(currentSocketName.toStringView());
+        const std::string socketNameBeforeWidget = socketName;
+        auto applySocketName = [ref = transformRef](const std::string& text)
+        {
+            ref.resolve().setSocketName(makeSocketName(text));
+        };
+        bool socketNameChanged = ImGui::InputText("##SocketName", &socketName);
+        trackTransformGesture(mUndoStack, "Change Socket Name", socketNameBeforeWidget, socketName,
+            socketNameChanged, applySocketName, prefabRef, "Socket Name"_hs);
+        if (socketNameChanged)
+        {
+            refreshRotationCache();
+        }
+        const std::string socketNameBeforeReset = socketName;
+        if (DrawPropertyReset("Socket Name", socketName, std::string()))
+        {
+            resetTransformValue(mUndoStack, "Reset Socket Name", socketNameBeforeReset, socketName,
+                applySocketName, prefabRef, "Socket Name"_hs);
+            refreshRotationCache();
+        }
+
         EndPropertyTable();
+        mSyncedVersion = mTransform.getChangeVersion();
+        if (deferredAction)
+            deferredAction();
     }
 }

@@ -1,12 +1,13 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../Special.h"
 #include "../../Common/BulkData.h"
 
 namespace hyp
 {
-    class HypBulkData : public Special
+    class HYP_TYPE_API HypBulkData : public Special
     {
-        friend class Reflection;
+        friend struct TSpecialReflector<BulkData>;
     public:
         virtual void construct(void* instance) const override
         {
@@ -28,6 +29,12 @@ namespace hyp
         }
 
     private:
-        HypBulkData() : Special("BulkData", sizeof(BulkData), Case::BulkData) {}
+        HypBulkData() : Special("BulkData", sizeof(BulkData), Case::HypBulkData) {}
+    };
+
+    template <>
+    struct TSpecialReflector<BulkData>
+    {
+        static Type* create() { return new HypBulkData; }
     };
 }

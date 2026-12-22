@@ -82,6 +82,7 @@ namespace hyp::vk
         VkPhysicalDeviceLineRasterizationFeaturesKHR* lineRasterizationFeatures = nullptr;
         VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT* shaderDemoteToHelperInvocationFeatures = nullptr;
         VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR* computeShaderDerivativesFeatures = nullptr;
+        VkPhysicalDeviceMeshShaderFeaturesEXT* meshShaderFeatures = nullptr;
 
         if (canUseFeatures2)
         {
@@ -157,6 +158,9 @@ namespace hyp::vk
             if (hasExtension(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME))
                 computeShaderDerivativesFeatures = &featureChain.add<VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR>();
 
+            if (apiVersion >= VK_API_VERSION_1_2 && hasExtension(VK_EXT_MESH_SHADER_EXTENSION_NAME))
+                meshShaderFeatures = &featureChain.add<VkPhysicalDeviceMeshShaderFeaturesEXT>();
+
             if (instanceApiVersion >= VK_API_VERSION_1_1)
             {
                 vkGetPhysicalDeviceFeatures2(physicalDevice, &features2);
@@ -179,9 +183,11 @@ namespace hyp::vk
         features.shaderFloat16 = (features12 && features12->shaderFloat16 == VK_TRUE);
         features.shaderInt64 = baseFeatures.shaderInt64 == VK_TRUE;
         features.shaderFloat64 = baseFeatures.shaderFloat64 == VK_TRUE;
+        features.primitiveId = baseFeatures.geometryShader == VK_TRUE;
         features.shaderAtomics =
             (baseFeatures.fragmentStoresAndAtomics == VK_TRUE) ||
             (baseFeatures.vertexPipelineStoresAndAtomics == VK_TRUE);
+        features.shaderBufferInt64Atomics = (features12 && features12->shaderBufferInt64Atomics == VK_TRUE);
         // 只要求最常用的那个组合:storage buffer 上的 float32 原子操作 + atomicAdd,能覆盖引擎里
         // histogram/累加类用法;shared/image、float64 那些更细分的子特性不在这个总开关的判断范围内
         features.shaderFloatAtomics =
@@ -221,6 +227,8 @@ namespace hyp::vk
 
         features.computeShaderDerivatives =
             computeShaderDerivativesFeatures && computeShaderDerivativesFeatures->computeDerivativeGroupLinear == VK_TRUE;
+        features.meshShader =
+            meshShaderFeatures && meshShaderFeatures->meshShader == VK_TRUE;
 
         features.depth32FloatStencil8 = true;
         features.textureCompressionBC = baseFeatures.textureCompressionBC == VK_TRUE;
@@ -228,6 +236,22 @@ namespace hyp::vk
         features.textureCompressionASTC = baseFeatures.textureCompressionASTC_LDR == VK_TRUE;
 
         features.indirectFirstInstance = baseFeatures.drawIndirectFirstInstance == VK_TRUE;
+
+        features.timestampQuery = false;
+        VkPhysicalDeviceProperties physicalDeviceProperties;
+        vkGetPhysicalDeviceProperties(physicalDevice, &physicalDeviceProperties);
+        uint32_t queueFamilyCount = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, nullptr);
+        std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
+        vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, queueFamilies.data());
+        for (const VkQueueFamilyProperties& family : queueFamilies)
+        {
+            if (family.queueFlags & VK_QUEUE_GRAPHICS_BIT)
+            {
+                features.timestampQuery = family.timestampValidBits > 0 && physicalDeviceProperties.limits.timestampPeriod > 0.0f;
+                break;
+            }
+        }
 
         features.bindless =
             (features12 && features12->descriptorIndexing == VK_TRUE) ||
@@ -249,6 +273,10 @@ namespace hyp::vk
         vkFeatures.maintenance1 =
             apiVersion >= VK_API_VERSION_1_1 ||
             hasExtension(VK_KHR_MAINTENANCE_1_EXTENSION_NAME);
+
+        vkFeatures.maintenance2 =
+            apiVersion >= VK_API_VERSION_1_1 ||
+            hasExtension(VK_KHR_MAINTENANCE_2_EXTENSION_NAME);
 
         vkFeatures.storageBufferStorageClass =
             apiVersion >= VK_API_VERSION_1_1 ||
@@ -277,6 +305,8 @@ namespace hyp::vk
         vkFeatures.shaderDemoteToHelperInvocation =
             (features13 && features13->shaderDemoteToHelperInvocation == VK_TRUE) ||
             (shaderDemoteToHelperInvocationFeatures && shaderDemoteToHelperInvocationFeatures->shaderDemoteToHelperInvocation == VK_TRUE);
+
+        vkFeatures.calibratedTimestamps = hasExtension(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
     }
 
     std::vector<const char*> getVkDeviceExtensions(
@@ -343,6 +373,11 @@ namespace hyp::vk
             extensions.push_back(VK_KHR_MAINTENANCE_1_EXTENSION_NAME);
         }
 
+        if (vkFeatures.maintenance2 && apiVersion < VK_API_VERSION_1_1)
+        {
+            extensions.push_back(VK_KHR_MAINTENANCE_2_EXTENSION_NAME);
+        }
+
         if (vkFeatures.storageBufferStorageClass && apiVersion < VK_API_VERSION_1_1)
         {
             extensions.push_back(VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME);
@@ -368,6 +403,16 @@ namespace hyp::vk
             extensions.push_back(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
         }
 
+        if (features.meshShader)
+        {
+            extensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+        }
+
+        if (vkFeatures.calibratedTimestamps)
+        {
+            extensions.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+        }
+
         return extensions;
     }
 
@@ -381,6 +426,8 @@ namespace hyp::vk
         vkFeatures.shaderInt16 = features.shaderInt16 ? VK_TRUE : VK_FALSE;
         vkFeatures.shaderInt64 = features.shaderInt64 ? VK_TRUE : VK_FALSE;
         vkFeatures.shaderFloat64 = features.shaderFloat64 ? VK_TRUE : VK_FALSE;
+        // 片元着色器读 PrimitiveId 会让 SPIR-V 声明 Geometry 能力
+        vkFeatures.geometryShader = features.primitiveId ? VK_TRUE : VK_FALSE;
         vkFeatures.independentBlend = features.independentBlend ? VK_TRUE : VK_FALSE;
         vkFeatures.dualSrcBlend = features.dualSourceBlend ? VK_TRUE : VK_FALSE;
         vkFeatures.multiViewport = features.multiViewport ? VK_TRUE : VK_FALSE;
@@ -413,6 +460,7 @@ namespace hyp::vk
         FeatureSupport result;
         result.shaderDrawParameters = resolve("shaderDrawParameters", supported.shaderDrawParameters, requirements.shaderDrawParameters);
         result.maintenance1 = resolve("maintenance1", supported.maintenance1, requirements.maintenance1);
+        result.maintenance2 = resolve("maintenance2", supported.maintenance2, requirements.maintenance2);
         result.storageBufferStorageClass = resolve("storageBufferStorageClass", supported.storageBufferStorageClass, requirements.storageBufferStorageClass);
         result.separateDepthStencilLayouts = resolve("separateDepthStencilLayouts", supported.separateDepthStencilLayouts, requirements.separateDepthStencilLayouts);
         result.timelineSemaphore = resolve("timelineSemaphore", supported.timelineSemaphore, requirements.timelineSemaphore);
@@ -420,6 +468,7 @@ namespace hyp::vk
         result.dynamicRendering = resolve("dynamicRendering", supported.dynamicRendering, requirements.dynamicRendering);
         result.lineRasterization = resolve("lineRasterization", supported.lineRasterization, requirements.lineRasterization);
         result.shaderDemoteToHelperInvocation = resolve("shaderDemoteToHelperInvocation", supported.shaderDemoteToHelperInvocation, requirements.shaderDemoteToHelperInvocation);
+        result.calibratedTimestamps = resolve("calibratedTimestamps", supported.calibratedTimestamps, requirements.calibratedTimestamps);
         return result;
     }
 
@@ -446,6 +495,7 @@ namespace hyp::vk
         VkPhysicalDeviceLineRasterizationFeaturesKHR* lineRasterizationFeatures = nullptr;
         VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT* shaderDemoteToHelperInvocationFeatures = nullptr;
         VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR* computeShaderDerivativesFeatures = nullptr;
+        VkPhysicalDeviceMeshShaderFeaturesEXT* meshShaderFeatures = nullptr;
 
         if (apiVersion >= VK_API_VERSION_1_1)
             features11 =&featureChain.add<VkPhysicalDeviceVulkan11Features>();
@@ -472,6 +522,8 @@ namespace hyp::vk
             shaderDemoteToHelperInvocationFeatures = &featureChain.add<VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT>();
         if (features.computeShaderDerivatives)
             computeShaderDerivativesFeatures = &featureChain.add<VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR>();
+        if (features.meshShader)
+            meshShaderFeatures = &featureChain.add<VkPhysicalDeviceMeshShaderFeaturesEXT>();
 
         if (features11)
         {
@@ -490,6 +542,7 @@ namespace hyp::vk
             features12->timelineSemaphore = vkFeatures.timelineSemaphore ? VK_TRUE : VK_FALSE;
 
             features12->separateDepthStencilLayouts = vkFeatures.separateDepthStencilLayouts ? VK_TRUE : VK_FALSE;
+            features12->shaderBufferInt64Atomics = features.shaderBufferInt64Atomics ? VK_TRUE : VK_FALSE;
         }
         if (descriptorIndexingFeatures)
         {
@@ -517,6 +570,7 @@ namespace hyp::vk
         if (sync2Features) sync2Features->synchronization2 = VK_TRUE;
         if (shaderDemoteToHelperInvocationFeatures) shaderDemoteToHelperInvocationFeatures->shaderDemoteToHelperInvocation = VK_TRUE;
         if (computeShaderDerivativesFeatures) computeShaderDerivativesFeatures->computeDerivativeGroupLinear = VK_TRUE;
+        if (meshShaderFeatures) meshShaderFeatures->meshShader = VK_TRUE;
 
         return featureChain;
     }

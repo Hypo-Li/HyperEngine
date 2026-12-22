@@ -380,6 +380,12 @@ public:
 		void* userData;
 	};
 
+	// Optional gate consulted once per hovered frame before the hover tooltip is rendered.
+	// Return true to show the tooltip for this frame. It may perform hover-side effects (e.g.
+	// Ctrl+Click go-to-declaration), which is why it runs every hovered frame, not only when
+	// the tooltip ends up visible.
+	using TextHoverFilter = std::function<bool(PopupData& data)>;
+
 	inline void SetLineNumberContextMenuCallback(std::function<void(PopupData& data)> callback) { lineNumberContextMenuCallback = callback; }
 	inline void ClearLineNumberContextMenuCallback() { SetLineNumberContextMenuCallback(nullptr); }
 	inline bool HasLineNumberContextMenuCallback() const { return lineNumberContextMenuCallback != nullptr; }
@@ -391,6 +397,10 @@ public:
 	inline void SetTextHoverCallback(std::function<void(PopupData& data)> callback) { textHoverCallback = callback; }
 	inline void ClearTextHoverCallback() { SetTextHoverCallback(nullptr); }
 	inline bool HasTextHoverCallback() const { return textHoverCallback != nullptr; }
+
+	inline void SetTextHoverFilter(TextHoverFilter filter) { textHoverFilter = filter; }
+	inline void ClearTextHoverFilter() { SetTextHoverFilter(nullptr); }
+	inline bool HasTextHoverFilter() const { return textHoverFilter != nullptr; }
 
 	// line folding support (only works when line folding is activated)
 	inline void FoldAroundLine(size_t line) { if (config.lineFolding) { lineFold.foldAroundLine(document, normalizeLine(line)); } }
@@ -466,6 +476,7 @@ public:
 	inline const Palette& GetPalette() const { return paletteBase; }
 	static inline void SetDefaultPalette(const Palette& aValue) { defaultPalette = aValue; }
 	static inline Palette& GetDefaultPalette() { return defaultPalette; }
+	static inline void SetCjkFont(ImFont* aValue) { cjkFont = aValue; }
 
 	static const Palette& GetDarkPalette();
 	static const Palette& GetLightPalette();
@@ -1559,6 +1570,10 @@ protected:
 		AutoCompleteState state;
 		bool triggeredManually = false;
 		size_t currentSelection = 0;
+		// Set when the suggestion list is replaced; the popup scrolls back to the top once.
+		// Selection-driven scrolling is derived locally in render(), so a per-frame scroll
+		// target can never fight the mouse wheel.
+		bool scrollToTop = false;
 
 		// support functions
 		void start(Cursors& cursors);
@@ -1772,8 +1787,10 @@ protected:
 	std::function<void(PopupData& data)> lineNumberContextMenuCallback;
 	std::function<void(PopupData& data)> textContextMenuCallback;
 	std::function<void(PopupData& data)> textHoverCallback;
+	TextHoverFilter textHoverFilter;
 	ImVec2 popUpWindowPos;
 	DocPos popupDocPos;
+	bool textHoverActive = false;
 
 	// find and replace context
 	std::string findButtonLabel = "Find";
@@ -1807,6 +1824,7 @@ protected:
 	// color palette support
 	void updatePalettes();
 	static Palette defaultPalette;
+	static inline ImFont* cjkFont = nullptr;
 	Palette paletteBase;
 	Palette palette;
 	Palette miniMapPalette;

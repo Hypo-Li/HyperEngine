@@ -1,26 +1,24 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "PhysicsLayer.h"
-#include "PhysicsScene.h"
 
 #include <Core/Common/Guid.h>
 
-#include <Jolt/Jolt.h>
-#include <Jolt/Core/TempAllocator.h>
-#include <Jolt/Core/JobSystemThreadPool.h>
-#include <Jolt/Physics/Collision/Shape/Shape.h>
-
-#include <functional>
+#include <memory>
 #include <unordered_map>
+#include <vector>
 
 namespace hyp
 {
+    class PhysicsScene;
+    struct PhysicsSystemImpl;
     // 进程级的 Jolt 引导层(Factory/类型系统/TempAllocator/JobSystemThreadPool), 一个进程只
     // 应该有一个。每个 hyp::Scene 各自的物理世界由 PhysicsScene 表示, 通过这里 createScene()
     // 出来, 共享同一份 TempAllocator/JobSystem。
     //
     // Mesh Shape 缓存也放在这一层, 不按 PhysicsScene 各存一份——JPH::Shape 不属于任何一个
     // JPH::PhysicsSystem, 能被不同 Scene 的 Body 共用。
-    class PhysicsSystem
+    class HYP_API PhysicsSystem
     {
         friend class PhysicsScene;
     public:
@@ -55,35 +53,13 @@ namespace hyp
         int32_t findLayerSlot(HString layerName) const;
 
     private:
-        struct MeshShapeCacheKey
-        {
-            Guid meshGuid;
-            uint32_t lodLevel = 0;
-
-            bool operator==(const MeshShapeCacheKey&) const noexcept = default;
-        };
-
-        struct MeshShapeCacheKeyHash
-        {
-            size_t operator()(const MeshShapeCacheKey& key) const noexcept
-            {
-                return std::hash<Guid>()(key.meshGuid) ^ (std::hash<uint32_t>()(key.lodLevel) << 1);
-            }
-        };
-
-        // buildFn 只在缓存未命中时调用一次。
-        JPH::RefConst<JPH::Shape> getOrBuildMeshShape(Guid meshGuid, uint32_t lodLevel, const std::function<JPH::RefConst<JPH::Shape>()>& buildFn);
-
-    private:
-        std::unique_ptr<JPH::TempAllocatorImpl> mTempAllocator;
-        std::unique_ptr<JPH::JobSystemThreadPool> mJobSystem;
+        std::unique_ptr<PhysicsSystemImpl> mImpl;
 
         PhysicsLayerSettings mLayerSettings;
         std::unordered_map<HString, uint32_t> mLayerSlotByName;
         PhysicsLayerRelationTable mLayerRelations;
 
         std::vector<std::shared_ptr<PhysicsScene>> mScenes;
-        std::unordered_map<MeshShapeCacheKey, JPH::RefConst<JPH::Shape>, MeshShapeCacheKeyHash> mMeshShapeCache;
         bool mIsInitialized = false;
     };
 }

@@ -1,10 +1,10 @@
 #pragma once
-#include "../SceneView.h"
-#include "../SceneProxy.h"
-#include "../SkyLightProxy.h"
-#include "../AtmosphereProxy.h"
-#include "../RenderData.h"
-#include "../RendererContext.h"
+#include <Renderer/SceneView.h>
+#include <Renderer/Proxy/SceneProxy.h>
+#include <Renderer/Proxy/Environment/SkyLightProxy.h>
+#include <Renderer/Proxy/Environment/AtmosphereProxy.h>
+#include <Renderer/RenderData.h>
+#include <Renderer/RendererContext.h>
 
 #include <RenderBase/RenderGraph/RenderGraph.h>
 

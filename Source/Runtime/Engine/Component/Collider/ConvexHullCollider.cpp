@@ -19,7 +19,7 @@ namespace hyp
     {
         auto c = new TClass<ConvexHullCollider, Collider>("ConvexHullCollider");
         c->setDisplayName("Convex Hull Collider");
-        c->addProperty("Hull", &ConvexHullCollider::mHull);
+        c->addProperty("Hull", &ConvexHullCollider::mHull)->addAttribute(attr::AssetPicker{});
         return c;
     }
 }

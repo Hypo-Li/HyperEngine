@@ -258,7 +258,7 @@ float4 FragmentMain(in VertexOutput input) : SV_Target
 
     GlobalDistanceFieldCascadeInfo cascades[kGlobalDistanceFieldCascadeCount];
     for (uint i = 0; i < uint(kGlobalDistanceFieldCascadeCount); ++i)
-        cascades[i] = globalDistanceFieldCascadeInfoAtIndex(uViewData.cameraOrigin, i);
+        cascades[i] = globalDistanceFieldCascadeInfoAtIndex(GdfIndirection, i);
 
     return float4(traceAndShade(input.svPosition.xy, cascades), 1.0);
 }

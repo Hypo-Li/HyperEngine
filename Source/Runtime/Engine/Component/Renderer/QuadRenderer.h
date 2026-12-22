@@ -1,11 +1,12 @@
 #pragma once
-#include "../../Framework/Component.h"
+#include <Core/Common/Api.h>
+#include "Renderer.h"
 #include "../../Framework/Transform.h"
 #include "../../Material/Material.h"
 
 #include <Core/Math/Box.h>
 #include <Core/Math/Vector.h>
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 #include <vector>
 
@@ -19,7 +20,7 @@ namespace hyp
 
     // TextRenderer 和 SpriteRenderer 共用的部分: 一组带 UV 的四边形加整体的放置方式。
     // 派生类只负责把自己的内容排成四边形, 渲染代理、可见性、Mobility、包围盒这些跟具体内容无关。
-    class QuadRenderer : public Component, public ITransformListener
+    class HYP_API QuadRenderer : public Renderer, public ITransformListener
     {
         REFLECT_CLASS(QuadRenderer)
     public:
@@ -131,7 +132,7 @@ namespace hyp
             return mProxyHandle;
         }
 
-        Boxd computeWorldBoundingBox() const;
+        BoxSphereBoundsd computeBounds() override;
 
     protected:
         // 位置相对于块的左下角, 单位是世界长度; 块尺寸用来定位锚点和算包围盒
@@ -149,7 +150,7 @@ namespace hyp
         void markPlacementDirty();
 
     private:
-        TRef<Material> mMaterial;
+        Material* mMaterial = nullptr;
         float2 mAnchor = float2(0.5f, 0.5f);
         float3 mOffset = float3(0.0f);
         float4 mTint = float4(1.0f);
@@ -167,7 +168,7 @@ namespace hyp
         QuadRenderProxyHandle mProxyHandle;
     };
 
-    template <> Type* Reflection::createType<QuadBillboardMode>();
+    template <> HYP_API Type* Reflection::createType<QuadBillboardMode>();
 
-    template <> Type* Reflection::createType<QuadRenderer>();
+    template <> HYP_API Type* Reflection::createType<QuadRenderer>();
 }

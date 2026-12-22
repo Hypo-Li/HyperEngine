@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <optional>
+#include <string_view>
 
 namespace hyp
 {
@@ -58,5 +59,26 @@ namespace hyp
 
         // 确保对象数量是 16 的倍数
         return (count + 15) & ~15;
+    }
+
+    template <typename T>
+    consteval std::string_view canonicalTypeName() noexcept
+    {
+#if defined(_MSC_VER)
+        constexpr std::string_view sig = __FUNCSIG__;
+        constexpr std::string_view prefix = "canonicalTypeName<";
+        constexpr size_t start = sig.find(prefix) + prefix.size();
+        constexpr size_t end = sig.rfind(">(void)");
+        return sig.substr(start, end - start);
+#elif defined(__clang__) || defined(__GNUC__)
+        constexpr std::string_view sig = __PRETTY_FUNCTION__;
+        constexpr std::string_view prefix = "T = ";
+        constexpr size_t start = sig.find(prefix) + prefix.size();
+        constexpr size_t semicolon = sig.find(';', start);
+        constexpr size_t end = semicolon != std::string_view::npos ? semicolon : sig.rfind(']');
+        return sig.substr(start, end - start);
+#else
+        #error "Unsupported compiler for canonicalTypeName"
+#endif
     }
 }

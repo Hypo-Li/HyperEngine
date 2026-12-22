@@ -1,4 +1,4 @@
-#include "RenderBackend.h"
+#include <RenderBase/RenderBackend.h>
 
 #include <Vulkan/Context.h>
 #include <WebGPU/Context.h>
@@ -18,7 +18,8 @@ namespace hyp
     // 20^3 个 brick 槽位, atlas 纹理尺寸 160^3 体素, 留在常见 3D 纹理单轴上限(数百到
     // 2048 体素)以内一大截; 后续如果实际用量经常顶到这个上限, 再考虑调大或者做真正的
     // 扩容支持
-    static constexpr uint32_t kDistanceFieldBrickAtlasCapacity = 8000;
+    // 临时调大（原值 8000）：40^3 个 brick 槽位（320^3 体素，约 32MB），避免数百网格场景下 MDF 静默退化
+    static constexpr uint32_t kDistanceFieldBrickAtlasCapacity = 64000;
 
     // Mesh 资产级别数据表容量, 单位是 uint32 个数——每个网格占用 kMeshShapeMetadataWordCount
     // + brickGridResolution.x*y*z(间接索引表, 逻辑体素网格总格数, 不是实际分配出去的
@@ -26,7 +27,13 @@ namespace hyp
     // kMeshShapeCardLookupWordCount + cardCount*kMeshShapeCardWordCount
     // 个条目。65536 个条目(256KB)在当前测试规模(几个网格, 每个网格 brickGridResolution
     // 在十位数左右、card 数在个位到十位数)下绰绰有余, 用量顶到上限再调大
-    static constexpr uint32_t kMeshShapeDataTableCapacity = 65536;
+    // 临时调大（原值 65536）：适配数百网格的元数据与间接索引表用量
+    static constexpr uint32_t kMeshShapeDataTableCapacity = 524288;
+
+    // 每帧上传预算取一页, 同时被帧占用的页大约是 kMaxFramesInFlight 到 kMaxFramesInFlight + 1 个
+    static constexpr uint32_t kStagingPageSize = 16 * 1024 * 1024;
+    static constexpr uint32_t kStagingMaxPageCount = 8;
+    static constexpr uint32_t kStagingUploadBudgetPerFrame = kStagingPageSize;
 
     static std::unique_ptr<rhi::Context> createContext(rhi::Backend backend, const Window& window)
     {
@@ -89,11 +96,17 @@ namespace hyp
         desc.swapchainDesc.vsync = false;
         desc.featureRequirements.bindless = rhi::FeaturePolicy::Optional;
         desc.featureRequirements.samplerAnisotropy = rhi::FeaturePolicy::Required;
+        desc.featureRequirements.independentBlend = rhi::FeaturePolicy::Required;
         desc.featureRequirements.textureCompressionBC = rhi::FeaturePolicy::Required;
         desc.featureRequirements.depth32FloatStencil8 = rhi::FeaturePolicy::Required;
         desc.featureRequirements.subgroup = rhi::FeaturePolicy::Required;
         desc.featureRequirements.depthClamp = rhi::FeaturePolicy::Required;
         desc.featureRequirements.computeShaderDerivatives = rhi::FeaturePolicy::Optional;
+        desc.featureRequirements.shaderInt64 = rhi::FeaturePolicy::Optional;
+        desc.featureRequirements.shaderBufferInt64Atomics = rhi::FeaturePolicy::Optional;
+        desc.featureRequirements.primitiveId = rhi::FeaturePolicy::Required;
+        desc.featureRequirements.timestampQuery = rhi::FeaturePolicy::Optional;
+        desc.featureRequirements.meshShader = rhi::FeaturePolicy::Optional;
 
         if (backend == rhi::Backend::Vulkan)
         {
@@ -127,7 +140,8 @@ namespace hyp
         mBindlessRegistry(isSupportBindless(mRHIContext->getDevice()), BindlessConfig{}),
         mGlobalBindings(*this),
         mTextureClearer(*this),
-        mStagingAllocator(mRHIContext->getDevice(), 16 * 1024 * 1024, 8),
+        mTextureMipGenerator(*this),
+        mStagingAllocator(mRHIContext->getDevice(), kStagingPageSize, kStagingMaxPageCount, kStagingUploadBudgetPerFrame),
         mMeshDistanceFieldBrickAtlas(*this, kDistanceFieldBrickAtlasCapacity),
         mMeshShapeDataTable(*this, kMeshShapeDataTableCapacity, "MeshShapeDataTable.Buffer"),
         mRenderTagRegistry(shaderDir),
@@ -176,12 +190,34 @@ namespace hyp
         mDeferredTaskQueue.flush();
     }
 
+    RenderProfileSnapshot RenderBackend::collectProfileSnapshot()
+    {
+        RenderProfileSnapshot snapshot;
+        snapshot.deviceMemory = mRHIContext->getDevice().getMemoryStats();
+        snapshot.staging = mStagingAllocator.getStats();
+        return snapshot;
+    }
+
+    RenderTimingSnapshot RenderBackend::collectTimingSnapshot()
+    {
+        return mFrameContext.takeTimingSnapshot();
+    }
+
 #ifndef HYP_SINGLE_THREADED_RENDERING
     void RenderBackend::renderLoop()
     {
         while (mRenderThreadRunning.load(std::memory_order_acquire))
         {
+            const bool timed = mFrameContext.isTimingCapture();
+            Timer sleepTimer;
+            if (timed)
+                sleepTimer.start();
             mWakeUpSignal.acquire();
+            if (timed)
+            {
+                sleepTimer.stop();
+                mFrameContext.recordIdleSpan(sleepTimer);
+            }
             if (!mRenderThreadRunning.load(std::memory_order_acquire))
                 break;
             mCommandQueue.executeAll(mFrameContext);

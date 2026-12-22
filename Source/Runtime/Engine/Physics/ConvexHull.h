@@ -1,9 +1,11 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <Core/Object/Object.h>
 #include <Core/Common/BulkData.h>
+#include <Core/Math/Box.h>
 #include <Core/Math/Vector.h>
 
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 #include <span>
 #include <vector>
@@ -11,13 +13,15 @@
 namespace hyp
 {
     // 存的点不需要就是凸包本身的顶点, 可以含内部点。
-    class ConvexHull : public Object
+    class HYP_API ConvexHull : public Object
     {
         REFLECT_CLASS(ConvexHull)
     public:
         ConvexHull() = default;
 
         ~ConvexHull() noexcept override;
+
+        static bool canCreateShape(std::span<const float3> points, float convexRadius);
 
         // 跟 Jolt 的 cDefaultConvexRadius 对齐。
         float getConvexRadius() const noexcept
@@ -37,6 +41,11 @@ namespace hyp
         }
 
         void setPoints(std::vector<float3> points);
+
+        void postLoad() override;
+
+        // 非 const: 跟 Mesh::getOrUpdateBoundingBox() 一样是懒计算, dirty 时需要临时 load 点数据
+        const Boxf& getOrUpdateBoundingBox() noexcept;
 
         // fn 结束后如果调用前是 Unloaded 会自动还原。
         template <typename F>
@@ -67,8 +76,10 @@ namespace hyp
 
         BulkData mPointData;
         float mConvexRadius = 0.05f;
+        Boxf mBoundingBox;
+        bool mBoundDirty = true;
         GeometryProxyHandle mGeometryProxy;
     };
 
-    template <> Type* Reflection::createType<ConvexHull>();
+    template <> HYP_API Type* Reflection::createType<ConvexHull>();
 }

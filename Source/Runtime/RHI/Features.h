@@ -26,9 +26,11 @@ namespace hyp::rhi
         T shaderInt64 = DefaultValue;
         T shaderFloat64 = DefaultValue;
         T shaderAtomics = DefaultValue;
+        T shaderBufferInt64Atomics = DefaultValue;
         T shaderFloatAtomics = DefaultValue;
         T subgroup = DefaultValue;
         T computeShaderDerivatives = DefaultValue;
+        T primitiveId = DefaultValue;
 
         // Texture
         T depth32FloatStencil8 = DefaultValue;
@@ -39,10 +41,13 @@ namespace hyp::rhi
         // Draw Call
         T indirectFirstInstance = DefaultValue;
 
+        T timestampQuery = DefaultValue;
+
         // Modern Techniques
         T bindless = DefaultValue;
         T rayTracing = DefaultValue;
         T variableRateShading = DefaultValue;
+        T meshShader = DefaultValue;
     };
 
     using FeatureRequirements = TFeatures<FeaturePolicy, FeaturePolicy::Ignored>;

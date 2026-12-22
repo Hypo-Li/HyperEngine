@@ -1,4 +1,6 @@
 #include "PhysicsSystem.h"
+#include "PhysicsSystemImpl.h"
+#include "PhysicsScene.h"
 
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
@@ -8,7 +10,7 @@
 
 namespace hyp
 {
-    PhysicsSystem::PhysicsSystem()
+    PhysicsSystem::PhysicsSystem() : mImpl(std::make_unique<PhysicsSystemImpl>())
     {
         setLayerSettings({});
     }
@@ -24,8 +26,8 @@ namespace hyp
         JPH::Factory::sInstance = new JPH::Factory();
         JPH::RegisterTypes();
 
-        mTempAllocator = std::make_unique<JPH::TempAllocatorImpl>(tempAllocatorSize);
-        mJobSystem = std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, maxThreads);
+        mImpl->mTempAllocator = std::make_unique<JPH::TempAllocatorImpl>(tempAllocatorSize);
+        mImpl->mJobSystem = std::make_unique<JPH::JobSystemThreadPool>(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, maxThreads);
 
         mIsInitialized = true;
     }
@@ -37,10 +39,10 @@ namespace hyp
 
         mScenes.clear();
         // 持有的 JPH::RefConst<Shape> 得在 Factory 销毁前释放, 跟 mScenes.clear() 顺序一致。
-        mMeshShapeCache.clear();
+        mImpl->mMeshShapeCache.clear();
 
-        mJobSystem.reset();
-        mTempAllocator.reset();
+        mImpl->mJobSystem.reset();
+        mImpl->mTempAllocator.reset();
 
         if (JPH::Factory::sInstance != nullptr)
         {
@@ -56,7 +58,7 @@ namespace hyp
         assert(mIsInitialized);
 
         auto scene = std::make_shared<PhysicsScene>();
-        scene->initialize(*mTempAllocator, *mJobSystem, *this);
+        scene->initialize(*mImpl->mTempAllocator, *mImpl->mJobSystem, *this);
         mScenes.push_back(scene);
         return scene;
     }
@@ -102,16 +104,16 @@ namespace hyp
 
     void PhysicsSystem::invalidateMeshShapeCache(Guid meshGuid) noexcept
     {
-        for (auto it = mMeshShapeCache.begin(); it != mMeshShapeCache.end();)
+        for (auto it = mImpl->mMeshShapeCache.begin(); it != mImpl->mMeshShapeCache.end();)
         {
             if (it->first.meshGuid == meshGuid)
-                it = mMeshShapeCache.erase(it);
+                it = mImpl->mMeshShapeCache.erase(it);
             else
                 ++it;
         }
     }
 
-    JPH::RefConst<JPH::Shape> PhysicsSystem::getOrBuildMeshShape(Guid meshGuid, uint32_t lodLevel, const std::function<JPH::RefConst<JPH::Shape>()>& buildFn)
+    JPH::RefConst<JPH::Shape> PhysicsSystemImpl::getOrBuildMeshShape(Guid meshGuid, uint32_t lodLevel, const std::function<JPH::RefConst<JPH::Shape>()>& buildFn)
     {
         MeshShapeCacheKey key{ meshGuid, lodLevel };
         auto it = mMeshShapeCache.find(key);

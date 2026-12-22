@@ -8,7 +8,7 @@
 #include "ScreenProbeCommon.slang"
 
 [[vk::binding(0, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(1, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -54,14 +54,14 @@ void ComputeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
     float deviceZ = SceneDepthImage[screenPosition].r;
     bool valid = deviceZ != 0.0;
 
-    uint2 gbufferA = GbufferAImage[screenPosition];
+    float4 gbufferA = GbufferAImage[screenPosition];
     float4 gbufferB = GbufferBImage[screenPosition];
     ShadingModel shadingModel;
     bool hasAnisotropy;
     unpackShadingModelByte(gbufferB.w, shadingModel, hasAnisotropy);
     valid = valid && (shadingModel != ShadingModel::Unlit);
 
-    float3 normalWS = decodeGBufferNormal(gbufferA.r);
+    float3 normalWS = decodeGBufferNormal(gbufferA);
 
     // <=0 表示无效(天空/Unlit), 见 ScreenProbeCommon.slang::calculateUniformUpsampleWeights
     // 里对这个符号的消费——固定写 -1.0 而不是 -linearDepth, 无效探针的深度数值本身没有意义

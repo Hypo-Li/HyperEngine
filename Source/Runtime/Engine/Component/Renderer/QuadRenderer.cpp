@@ -4,8 +4,8 @@
 #include "../../Context.h"
 
 #include <RenderBase/RenderFrontend.h>
-#include <Renderer/QuadRenderProxy.h>
-#include <Renderer/SceneProxy.h>
+#include <Renderer/Proxy/Drawable/QuadRenderProxy.h>
+#include <Renderer/Proxy/SceneProxy.h>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -55,18 +55,20 @@ namespace hyp
         auto& transform = getEntity()->getTransform();
         Scene* scene = getScene();
         SceneProxyHandle sceneProxyHandle = scene->getOrCreateSceneProxy();
+        const auto& renderTagRegistry = Context::get().getRenderTagRegistry();
 
         renderFrontend.enqueueLambda(
             [proxyHandle = mProxyHandle,
             materialHandle,
             elements = std::move(elements),
             placement = makePlacement(),
-            boundingBox = computeWorldBoundingBox(),
+            bounds = computeBounds(),
             worldMatrix = computeWorldMatrix(),
             mobility = getEntity()->getMobility(),
-            visible = getEntity()->isVisible(),
+            visible = getEntity()->isEffectivelyVisible(),
             sortOrder = mSortOrder,
-            renderMask = mCastShadow ? ~0u : ~Context::get().getRenderTagRegistry().getBuiltinShadowDepthMask(),
+            renderMask = ~(renderTagRegistry.getBuiltinDecalMask() | (mCastShadow ? 0u : renderTagRegistry.getBuiltinShadowDepthMask())),
+            owner = getGuid(),
             sceneProxyHandle](FrameContext& context) mutable
             {
                 auto& proxyManager = context.getProxyManager();
@@ -74,9 +76,10 @@ namespace hyp
                 proxyManager.createProxy(proxyHandle, *sceneProxy, QuadRenderProxy::Desc{
                     .drawable = {
                         .instance = { .visible = visible, .mobility = mobility, .worldMatrix = worldMatrix },
-                        .boundingBox = boundingBox,
+                        .bounds = bounds,
                         .renderMask = renderMask,
-                        .sortOrder = sortOrder
+                        .sortOrder = sortOrder,
+                        .owner = owner
                     },
                     .material = materialHandle.isValid() ? proxyManager.getProxy(materialHandle) : nullptr,
                     .elements = std::move(elements),
@@ -125,11 +128,11 @@ namespace hyp
 
         Context::get().getRenderFrontend().enqueueLambda(
             [proxyHandle = mProxyHandle,
-            boundingBox = computeWorldBoundingBox(),
+            bounds = computeBounds(),
             worldMatrix = computeWorldMatrix()](FrameContext& context)
             {
                 QuadRenderProxy* proxy = context.getProxyManager().getProxy(proxyHandle);
-                proxy->setBoundingBox(boundingBox);
+                proxy->setBounds(bounds);
                 proxy->updateInstanceTransform(worldMatrix);
             }
         );
@@ -270,16 +273,17 @@ namespace hyp
         if (!mProxyHandle.isValid())
             return;
 
+        const auto& renderTagRegistry = Context::get().getRenderTagRegistry();
         Context::get().getRenderFrontend().enqueueLambda(
             [proxyHandle = mProxyHandle,
-            renderMask = castShadow ? ~0u : ~Context::get().getRenderTagRegistry().getBuiltinShadowDepthMask()](FrameContext& context)
+            renderMask = ~(renderTagRegistry.getBuiltinDecalMask() | (castShadow ? 0u : renderTagRegistry.getBuiltinShadowDepthMask()))](FrameContext& context)
             {
                 context.getProxyManager().getProxy(proxyHandle)->setRenderMask(renderMask);
             }
         );
     }
 
-    Boxd QuadRenderer::computeWorldBoundingBox() const
+    BoxSphereBoundsd QuadRenderer::computeBounds()
     {
         const double extentScale = mAutoScaleStrength > 0.0f ? std::max(1.0, double(mMaxScale)) : 1.0;
         const double3 localMin = double3(-double(mAnchor.x) * mBlockSize.x, 0.0, -double(mAnchor.y) * mBlockSize.y) * extentScale;
@@ -301,7 +305,7 @@ namespace hyp
         }
 
         const double3 depthBiasPadding(std::abs(double(mDepthBias)));
-        return Boxd(box.getMin() - depthBiasPadding, box.getMax() + depthBiasPadding);
+        return BoxSphereBoundsd(Boxd(box.getMin() - depthBiasPadding, box.getMax() + depthBiasPadding));
     }
 
     void QuadRenderer::markLayoutDirty()
@@ -316,12 +320,12 @@ namespace hyp
             [proxyHandle = mProxyHandle,
             elements = std::move(elements),
             placement = makePlacement(),
-            boundingBox = computeWorldBoundingBox()](FrameContext& context) mutable
+            bounds = computeBounds()](FrameContext& context) mutable
             {
                 QuadRenderProxy* proxy = context.getProxyManager().getProxy(proxyHandle);
                 proxy->setElements(std::move(elements));
                 proxy->setPlacement(placement);
-                proxy->setBoundingBox(boundingBox);
+                proxy->setBounds(bounds);
             }
         );
     }
@@ -334,12 +338,12 @@ namespace hyp
         Context::get().getRenderFrontend().enqueueLambda(
             [proxyHandle = mProxyHandle,
             placement = makePlacement(),
-            boundingBox = computeWorldBoundingBox(),
+            bounds = computeBounds(),
             worldMatrix = computeWorldMatrix()](FrameContext& context)
             {
                 QuadRenderProxy* proxy = context.getProxyManager().getProxy(proxyHandle);
                 proxy->setPlacement(placement);
-                proxy->setBoundingBox(boundingBox);
+                proxy->setBounds(bounds);
                 proxy->updateInstanceTransform(worldMatrix);
             }
         );
@@ -376,20 +380,39 @@ namespace hyp
 
     template <> Type* Reflection::createType<QuadRenderer>()
     {
-        auto c = new TClass<QuadRenderer, Component>("QuadRenderer");
+        auto c = new TClass<QuadRenderer, Renderer>("QuadRenderer");
         c->setDisplayName("Quad Renderer");
-        c->addProperty("Material", &QuadRenderer::mMaterial);
-        c->addProperty("Anchor", &QuadRenderer::mAnchor);
-        c->addProperty("Offset", &QuadRenderer::mOffset);
-        c->addProperty("Tint", &QuadRenderer::mTint);
-        c->addProperty("Billboard Mode", &QuadRenderer::mBillboardMode);
-        c->addProperty("Auto Scale Strength", &QuadRenderer::mAutoScaleStrength);
-        c->addProperty("Reference Distance", &QuadRenderer::mReferenceDistance);
-        c->addProperty("Min Scale", &QuadRenderer::mMinScale);
-        c->addProperty("Max Scale", &QuadRenderer::mMaxScale);
-        c->addProperty("Depth Bias", &QuadRenderer::mDepthBias);
-        c->addProperty("Sort Order", &QuadRenderer::mSortOrder);
-        c->addProperty("Cast Shadow", &QuadRenderer::mCastShadow);
+        const auto isAutoScaling = [](const Object& object)
+        {
+            return static_cast<const QuadRenderer&>(object).getAutoScaleStrength() > 0.0f;
+        };
+
+        c->addProperty("Material", &QuadRenderer::mMaterial)->addAttribute(attr::AssetPicker{})->setCustomSetter(&QuadRenderer::setMaterial);
+        c->addProperty("Anchor", &QuadRenderer::mAnchor)->setCustomSetter(&QuadRenderer::setAnchor)->addAttribute(attr::Range{ 0.0f, 1.0f, 0.01f });
+        c->addProperty("Offset", &QuadRenderer::mOffset)->setCustomSetter(&QuadRenderer::setOffset);
+        c->addProperty("Tint", &QuadRenderer::mTint)->setCustomSetter(&QuadRenderer::setTint)->addAttribute(attr::LinearColor{});
+        c->addProperty("Billboard Mode", &QuadRenderer::mBillboardMode)->setCustomSetter(&QuadRenderer::setBillboardMode);
+        c->addProperty("Auto Scale Strength", &QuadRenderer::mAutoScaleStrength)
+            ->setCustomSetter(&QuadRenderer::setAutoScaleStrength)
+            ->addAttribute(attr::Range{ 0.0f, 1.0f, 0.01f });
+        c->addProperty("Reference Distance", &QuadRenderer::mReferenceDistance)
+            ->setCustomSetter(&QuadRenderer::setReferenceDistance)
+            ->addAttribute(attr::Range{ 0.001f, 100000.0f, 0.1f })
+            ->addAttribute(attr::EnableIf(isAutoScaling));
+        c->addProperty("Min Scale", &QuadRenderer::mMinScale)
+            ->setCustomSetter(&QuadRenderer::setMinScale)
+            ->addAttribute(attr::Range{ 0.0f, 1000.0f, 0.01f })
+            ->addAttribute(attr::EnableIf(isAutoScaling));
+        c->addProperty("Max Scale", &QuadRenderer::mMaxScale)
+            ->setCustomSetter(&QuadRenderer::setMaxScale)
+            ->addAttribute(attr::Range{ 0.0f, 100000.0f, 0.1f })
+            ->addAttribute(attr::EnableIf(isAutoScaling));
+        c->addProperty("Depth Bias", &QuadRenderer::mDepthBias)
+            ->setCustomSetter(&QuadRenderer::setDepthBias)
+            ->addAttribute(attr::Range{ -1000.0f, 1000.0f, 0.001f })
+            ->addAttribute(attr::Format("%.4f"));
+        c->addProperty("Sort Order", &QuadRenderer::mSortOrder)->setCustomSetter(&QuadRenderer::setSortOrder)->addAttribute(attr::Range{ -128.0f, 127.0f, 1.0f });
+        c->addProperty("Cast Shadow", &QuadRenderer::mCastShadow)->setCustomSetter(&QuadRenderer::setCastShadow);
         return c;
     }
 }

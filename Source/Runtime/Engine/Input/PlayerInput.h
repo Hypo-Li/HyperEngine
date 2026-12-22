@@ -1,73 +1,18 @@
 #pragma once
+#include <Core/Common/Api.h>
+#include <array>
+#include <limits>
 #include <unordered_map>
+#include <variant>
+#include <vector>
 
 #include <Core/Common/HString.h>
 #include <Core/Math/Vector.h>
+#include <Platform/Key.h>
 
 namespace hyp
 {
-    enum class MouseInput
-    {
-        Button_1,
-        Button_2,
-        Button_3,
-        Button_4,
-        Button_5,
-        Button_6,
-        Button_7,
-        Button_8,
-
-        Scroll_X,
-        Scroll_Y,
-        Move_X,
-        Move_Y,
-
-        Button_Left = Button_1,
-        Button_Right = Button_2,
-        Button_Middle = Button_3,
-        Button_Last = Button_8
-    };
-
-    enum class GamepadInput
-    {
-        Button_A,
-        Button_B,
-        Button_X,
-        Button_Y,
-        Button_Left_Bumper,
-        Button_Right_Bumper,
-        Button_Back,
-        Button_Start,
-        Button_Guide,
-        Button_Left_Thumb,
-        Button_Right_Thumb,
-        Button_DPad_Up,
-        Button_DPad_Down,
-        Button_DPad_Left,
-        Button_DPad_Right,
-
-        Axis_Left_X,
-        Axis_Left_Y,
-        Axis_Right_X,
-        Axis_Right_Y,
-        Axis_Left_Trigger,
-        Axis_Right_Trigger,
-
-        Button_Last = Button_DPad_Right
-    };
-
-    enum class InputDevice : uint8_t
-    {
-        Keyboard,
-        Mouse,
-        Gamepad,
-    };
-
-    struct InputControl
-    {
-        InputDevice device;
-        uint32_t inputCode;
-    };
+    using InputControl = std::variant<KeyboardKey, MouseButton, MouseAxis, GamepadButton, GamepadAxis>;
 
     enum class TriggerType : uint8_t
     {
@@ -150,6 +95,22 @@ namespace hyp
         Axis2DModifier modifier;
     };
 
+    template <> HYP_API Type* Reflection::createType<KeyboardKey>();
+    template <> HYP_API Type* Reflection::createType<MouseButton>();
+    template <> HYP_API Type* Reflection::createType<MouseAxis>();
+    template <> HYP_API Type* Reflection::createType<GamepadButton>();
+    template <> HYP_API Type* Reflection::createType<GamepadAxis>();
+    template <> HYP_API Type* Reflection::createType<TriggerType>();
+    template <> HYP_API Type* Reflection::createType<AxisDirection>();
+    template <> HYP_API Type* Reflection::createType<ActionModifier>();
+    template <> HYP_API Type* Reflection::createType<ActionBinding>();
+    template <> HYP_API Type* Reflection::createType<Axis1DComposite>();
+    template <> HYP_API Type* Reflection::createType<Axis1DModifier>();
+    template <> HYP_API Type* Reflection::createType<Axis1DBinding>();
+    template <> HYP_API Type* Reflection::createType<Axis2DComposite>();
+    template <> HYP_API Type* Reflection::createType<Axis2DModifier>();
+    template <> HYP_API Type* Reflection::createType<Axis2DBinding>();
+
     enum class InputActionState
     {
         None,
@@ -178,11 +139,10 @@ namespace hyp
     };
 
     class InputEvent;
-    class PlayerInput
+    class InputMapping;
+    class HYP_API PlayerInput
     {
     public:
-        PlayerInput();
-
         void preTick();
 
         bool handle(const InputEvent& event);
@@ -195,6 +155,14 @@ namespace hyp
 
         void addAxis2DBinding(HString axisName, const Axis2DBinding& binding);
 
+        // 清空所有已有绑定(包括 add*Binding 加进来的)后按 mapping 重建, nullptr 只清空
+        void setMapping(const InputMapping* mapping);
+
+        static bool isButton(const InputControl& input) noexcept;
+
+        static bool isValidControl(const InputControl& input) noexcept;
+
+        // 下面四个查询对没有绑定的名字都返回未激活值(None/0), 不报错
         InputActionState getActionState(HString actionName) const;
 
         float getActionHeldDuration(HString actionName) const;
@@ -204,62 +172,56 @@ namespace hyp
         float2 getAxis2D(HString axisName) const;
 
     private:
+        static constexpr size_t kInvalidIndex = std::numeric_limits<size_t>::max();
+
+        static constexpr size_t kKeyCount = 512;
+        static constexpr size_t kMouseButtonCount = 8;
+        static constexpr size_t kGamepadButtonCount = 15;
+        static constexpr size_t kButtonCount = kKeyCount + kMouseButtonCount + kGamepadButtonCount;
+
+        static constexpr size_t kMouseAxisCount = 4;
+        static constexpr size_t kGamepadAxisCount = 6;
+        static constexpr size_t kAxisCount = kMouseAxisCount + kGamepadAxisCount;
+
+        struct ButtonState
+        {
+            bool current = false;
+            bool previous = false;
+            float pressedDuration = 0.0f;
+        };
+
+        struct AxisTriggerState
+        {
+            bool currentPositive = false;
+            bool previousPositive = false;
+            bool currentNegative = false;
+            bool previousNegative = false;
+            float positiveDuration = 0.0f;
+            float negativeDuration = 0.0f;
+        };
+
+        static size_t getButtonIndex(const InputControl& input) noexcept;
+
+        static size_t getAxisIndex(const InputControl& input) noexcept;
+
         void accumulateActionDuration(const ActionBinding& binding, float deltaTime) noexcept;
 
         void applyAxisTriggered(const ActionBinding& binding) noexcept;
 
         InputActionState getActionState(const ActionBinding& binding) const noexcept;
 
-        float getAxisValue(InputControl input) const noexcept;
-
-        static bool isButton(InputControl input) noexcept;
-
-        static uint32_t getRawAxisValueIndex(InputControl input) noexcept;
+        float getAxisValue(const InputControl& input) const noexcept;
 
     private:
         std::unordered_map<HString, InputAction> mActionBindings;
         std::unordered_map<HString, InputAxis1D> mAxis1DBindings;
         std::unordered_map<HString, InputAxis2D> mAxis2DBindings;
 
-        static constexpr size_t kKeyCount = 512;
-        std::array<bool, kKeyCount> mCurrentKeys;
-        std::array<bool, kKeyCount> mPreviousKeys;
-        std::array<float, kKeyCount> mKeyPressedDurations;
+        // 下标布局: 键盘按键值, 其后是鼠标按钮, 其后是手柄按钮, 见 getButtonIndex()
+        std::array<ButtonState, kButtonCount> mButtons{};
 
-        static constexpr size_t kMouseButtonCount = 8;
-        std::array<bool, kMouseButtonCount> mCurrentMouseButtons;
-        std::array<bool, kMouseButtonCount> mPreviousMouseButtons;
-        std::array<float, kMouseButtonCount> mMouseButtonPressedDurations;
-
-        static constexpr size_t kGamepadButtonCount = 16;
-        std::array<bool, kGamepadButtonCount> mCurrentGamepadButtons;
-        std::array<bool, kGamepadButtonCount> mPreviousGamepadButtons;
-        std::array<float, kGamepadButtonCount> mGamepadButtonPressedDurations;
-
-        enum class RawAxisInputSource
-        {
-            Mouse_Scroll_X,
-            Mouse_Scroll_Y,
-            Mouse_Move_X,
-            Mouse_Move_Y,
-            Gamepad_Axis_Left_X,
-            Gamepad_Axis_Left_Y,
-            Gamepad_Axis_Right_X,
-            Gamepad_Axis_Right_Y,
-            Gamepad_Axis_Left_Trigger,
-            Gamepad_Axis_Right_Trigger,
-
-            Count,
-        };
-        static constexpr size_t kRawAxisInputSource = static_cast<size_t>(RawAxisInputSource::Count);
-        std::array<float, kRawAxisInputSource> mRawAxisValues;
-
-        std::array<bool, kRawAxisInputSource> mCurrentAxisPositiveTriggered;
-        std::array<bool, kRawAxisInputSource> mPreviousAxisPositiveTriggered;
-        std::array<float, kRawAxisInputSource> mAxisPositiveTriggeredDurations;
-
-        std::array<bool, kRawAxisInputSource> mCurrentAxisNegativeTriggered;
-        std::array<bool, kRawAxisInputSource> mPreviousAxisNegativeTriggered;
-        std::array<float, kRawAxisInputSource> mAxisNegativeTriggeredDurations;
+        // 下标布局: 鼠标轴, 其后是手柄轴, 见 getAxisIndex()
+        std::array<float, kAxisCount> mRawAxisValues{};
+        std::array<AxisTriggerState, kAxisCount> mAxisTriggers{};
     };
 }

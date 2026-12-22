@@ -1,5 +1,7 @@
-#include "HZBPass.h"
-#include "RenderPassUtils.h"
+#include <Renderer/RenderPass/HZBPass.h>
+#include <Renderer/RenderPass/RenderPassUtils.h>
+#include <Renderer/ViewState/SceneHistory.h>
+#include <RenderBase/GpuResource/DefaultResources.h>
 
 #include <HZBSeed.generated.h>
 #include <HZBReduce.generated.h>
@@ -36,13 +38,6 @@ namespace hyp
                 std::max(baseExtent.y >> mip, 1u));
         }
 
-        uint2 dispatchGroupCountFor(uint2 extent)
-        {
-            return uint2(
-                std::max((extent.x + 7u) / 8u, 1u),
-                std::max((extent.y + 7u) / 8u, 1u));
-        }
-
         rhi::TextureViewDesc makeMipViewDesc(uint32_t mip)
         {
             rhi::TextureViewDesc desc;
@@ -56,103 +51,166 @@ namespace hyp
             return desc;
         }
 
-        struct HZBSeedData
+        struct HZBBuildData
         {
             uint32_t viewId;
-            uint2 dispatchGroupCount;
+            uint32_t mipCount;
+            uint2 baseExtent;
+            bool persist;
             rg::TextureHandle sceneDepth;
-            rg::TextureHandle dst;
+            rg::TextureHandle mips[kMaxMipCount];
         };
 
-        struct HZBReduceData
+        // SceneHistory 采用双缓冲乒乓写入，单槽位 BindGroupCache 每帧都会因 TextureView 切换而失效；
+        // 按 2 槽位缓存可同时保留奇偶两帧的绑定，避免每帧重建描述符集。
+        struct PingPongBindGroupCache
         {
-            uint32_t viewId;
-            uint32_t dstMip;
-            uint2 dispatchGroupCount;
-            rg::TextureHandle src;
-            rg::TextureHandle dst;
+            std::array<BindGroupCache<2>, 2> slots;
+            uint32_t nextSlot = 0u;
+
+            template <typename WriteFn>
+            rhi::BindGroup* getOrUpdate(
+                RenderBackend& renderBackend,
+                const rhi::BindGroupLayout& layout,
+                const rhi::TextureView* view0,
+                const rhi::TextureView* view1,
+                WriteFn&& writeCallback)
+            {
+                for (uint32_t i = 0u; i < 2u; ++i)
+                {
+                    if (!slots[i].needUpdate(view0, view1))
+                    {
+                        nextSlot = i ^ 1u;
+                        return slots[i].getBindGroup();
+                    }
+                }
+                auto& slot = slots[nextSlot];
+                nextSlot ^= 1u;
+                slot.update(renderBackend, layout, std::forward<WriteFn>(writeCallback));
+                return slot.getBindGroup();
+            }
         };
 
         struct HZBPassStorage
         {
             std::shared_ptr<PassShader> seedShader;
-            TRef<rhi::BindGroupLayout> seedLayout;
-            TRef<rhi::Pipeline> seedPipeline;
-            std::vector<BindGroupCache<2>> seedCaches;
+            TRefCountPtr<rhi::BindGroupLayout> seedLayout;
+            TRefCountPtr<rhi::Pipeline> seedPipeline;
+            std::vector<PingPongBindGroupCache> seedCaches;
 
             std::shared_ptr<PassShader> reduceShader;
-            TRef<rhi::BindGroupLayout> reduceLayout;
-            TRef<rhi::Pipeline> reducePipeline;
-            std::vector<std::vector<BindGroupCache<2>>> reduceCaches;
+            TRefCountPtr<rhi::BindGroupLayout> reduceLayout;
+            TRefCountPtr<rhi::Pipeline> reducePipeline;
+            std::vector<std::vector<PingPongBindGroupCache>> reduceCaches;
         };
     }
 
-    uint2 HZBPass::getBaseExtent(uint2 sceneExtent)
+    void HZBPass::publishHistory(
+        rg::RenderGraph& renderGraph,
+        RendererContext& rendererContext,
+        const SceneView& view,
+        SceneHistory& sceneHistory)
     {
-        // 先向上取到 2 的幂再取半, 跟 UE SceneTextureReductions.cpp:136-138 一致: HZBTrace.slang
-        // 的遍历按 exp2(mip) * (1/baseExtent) 算 tile 尺寸并据此算边界平面, 只有 baseExtent 是
-        // 2 的幂时这个尺寸才跟纹理各级 mip 的真实尺寸(baseExtent >> mip, 向下取整)一致
-        return uint2(
-            std::max(std::bit_ceil(sceneExtent.x) >> 1, 1u),
-            std::max(std::bit_ceil(sceneExtent.y) >> 1, 1u));
-    }
-
-    uint32_t HZBPass::getMipCount(uint2 baseExtent)
-    {
-        // 跟 UE SceneTextureReductions.cpp 的 floor(log2(max(HZBSize.x, HZBSize.y))) 同一个
-        // 公式——bit_width(x) 对正整数 x 恰好是 floor(log2(x))+1, 减 1 就是 floor(log2(x)),
-        // 整数运算, 不会有 std::log2 在整数幂边界的浮点舍入问题。maxDim 先 clamp 到
-        // kMaxHZBBaseExtentDim, 保证算出来的 numMips 天然 <= kMaxMipCount(两者按同一个公式
-        // 对应), 不是靠事后再 min 一次凑不越界
+        const uint32_t viewId = view.getViewId();
+        const float4 viewport = view.getViewport();
+        const uint2 sceneExtent(static_cast<uint32_t>(viewport.z), static_cast<uint32_t>(viewport.w));
+        const uint2 allocationExtent(std::max(sceneExtent.x, 1u), std::max(sceneExtent.y, 1u));
+        const uint2 baseExtent(
+            std::max(std::bit_ceil(allocationExtent.x) >> 1, 1u),
+            std::max(std::bit_ceil(allocationExtent.y) >> 1, 1u));
         const uint32_t maxDim = std::min(std::max({ baseExtent.x, baseExtent.y, 1u }), kMaxHZBBaseExtentDim);
-        return std::max(static_cast<uint32_t>(std::bit_width(maxDim)) - 1u, 1u);
+        const uint32_t mipCount = std::max(static_cast<uint32_t>(std::bit_width(maxDim)) - 1u, 1u);
+        sceneHistory.ensureSceneHZBHistory(sceneExtent, baseExtent, mipCount);
+        if (sceneExtent.x == 0u || sceneExtent.y == 0u)
+            sceneHistory.ensureSceneHZBHistory(allocationExtent, baseExtent, mipCount);
+
+        const bool valid = sceneExtent.x != 0u && sceneExtent.y != 0u && sceneHistory.isSceneHZBHistoryValid();
+        rhi::TextureView* readView = valid ? &sceneHistory.getSceneHZBHistoryReadView()
+            : &rendererContext.getRenderBackend().getDefaultResources().getBlackTextureView();
+        auto& blackboard = renderGraph.getBlackboard();
+        const HString readKey = valid ? "SceneHZBHistory"_hs(viewId) : "DefaultBlackTexture"_hs;
+        rg::TextureHandle read = blackboard.get<rg::TextureHandle>(readKey);
+        if (!read.isValid())
+        {
+            read = renderGraph.importTexture(readKey, readView, rhi::ResourceState::Shader_Sampled);
+            blackboard.put(readKey, read);
+        }
+        blackboard.put("SceneHZBHistory"_hs(viewId), read);
+        blackboard.put("SceneHZBHistoryValid"_hs(viewId), valid ? read : rg::TextureHandle{});
+
+        const HString writeKey = "SceneHZBHistoryWrite"_hs(viewId);
+        rg::TextureHandle write = blackboard.get<rg::TextureHandle>(writeKey);
+        if (!write.isValid())
+        {
+            write = renderGraph.importTexture(writeKey, &sceneHistory.getSceneHZBHistoryWriteView(), rhi::ResourceState::Shader_Sampled);
+            blackboard.put(writeKey, write);
+        }
+        blackboard.put(writeKey, write);
     }
 
     void HZBPass::addToRenderGraph(
         rg::RenderGraph& renderGraph,
         RendererContext& rendererContext,
-        const SceneView& view)
+        const SceneView& view,
+        SceneHistory& sceneHistory)
     {
+        rg::ScopedDebugGroup debugGroup(renderGraph, "HZB"_hs);
         const uint32_t viewId = view.getViewId();
         const float4 viewport = view.getViewport();
         const uint2 sceneExtent(
             static_cast<uint32_t>(viewport.z),
             static_cast<uint32_t>(viewport.w));
-        const uint2 baseExtent = getBaseExtent(sceneExtent);
-        const uint32_t numMips = getMipCount(baseExtent);
+        const uint2 baseExtent(
+            std::max(std::bit_ceil(sceneExtent.x) >> 1, 1u),
+            std::max(std::bit_ceil(sceneExtent.y) >> 1, 1u));
+        const uint32_t maxDim = std::min(std::max({ baseExtent.x, baseExtent.y, 1u }), kMaxHZBBaseExtentDim);
+        const uint32_t numMips = std::max(static_cast<uint32_t>(std::bit_width(maxDim)) - 1u, 1u);
+        const auto& blackboard = renderGraph.getBlackboard();
+        const bool postNeeded = blackboard.get<rg::TextureHandle>("SceneHZBHistoryValid"_hs(viewId)).isValid()
+            && blackboard.get<rg::TextureHandle>("VGVBuffer"_hs(viewId)).isValid();
+        const bool persist = !postNeeded || blackboard.get<rg::TextureHandle>("SceneHZB"_hs(viewId)).isValid();
 
-        rg::TextureHandle hzb;
-        renderGraph.addComputePass<HZBSeedData>(
-            "HZBSeed"_hs,
-            [&](rg::RenderGraph::Builder& builder, HZBSeedData& data)
+        renderGraph.addComputePass<HZBBuildData>(
+            "HZBBuild"_hs,
+            [&](rg::RenderGraph::Builder& builder, HZBBuildData& data)
             {
                 data.viewId = viewId;
-                data.dispatchGroupCount = dispatchGroupCountFor(baseExtent);
+                data.mipCount = numMips;
+                data.baseExtent = baseExtent;
+                data.persist = persist;
                 data.sceneDepth = builder.sample(
                     builder.getBlackboard().get<rg::TextureHandle>("SceneDepthD"_hs(viewId)));
 
-                rhi::TextureDesc hzbDesc;
-                hzbDesc.type = rhi::TextureType::Texture_2D;
-                hzbDesc.format = rhi::TextureFormat::RG32_SFLOAT;
-                hzbDesc.extent = { baseExtent.x, baseExtent.y, 1u };
-                hzbDesc.mipCount = numMips;
-                hzbDesc.layerCount = 1u;
-                hzbDesc.usage = rhi::TextureUsage::Storage | rhi::TextureUsage::Sampled;
-                hzb = builder.createTexture("SceneHZB"_hs(viewId), hzbDesc);
+                rg::TextureHandle hzb;
+                if (persist)
+                {
+                    hzb = builder.getBlackboard().get<rg::TextureHandle>("SceneHZBHistoryWrite"_hs(viewId));
+                    builder.markSideEffect();
+                }
+                else
+                {
+                    rhi::TextureDesc desc;
+                    desc.type = rhi::TextureType::Texture_2D;
+                    desc.format = rhi::TextureFormat::RG32_SFLOAT;
+                    desc.extent = { baseExtent.x, baseExtent.y, 1u };
+                    desc.mipCount = numMips;
+                    desc.layerCount = 1u;
+                    desc.usage = rhi::TextureUsage::Storage | rhi::TextureUsage::Sampled;
+                    hzb = builder.createTexture("SceneHZBPrePost"_hs(viewId), desc);
+                }
 
-                rg::TextureHandle mip0 = builder.createSubTexture(
-                    mipTextureName(0u, viewId), hzb, makeMipViewDesc(0u));
-                data.dst = builder.storage(mip0, rg::AccessType::Write_Only);
-                hzb = builder.syncTextures(data.dst, hzb);
+                // 逐级子纹理只用来取视图, 不登记访问
+                for (uint32_t mip = 0u; mip < numMips; ++mip)
+                    data.mips[mip] = builder.createSubTexture(mipTextureName(mip, viewId), hzb, makeMipViewDesc(mip));
 
-                // baseExtent 已经小到 getMipCount() 只给得出 1 级 mip 时, reduce 循环一次都不会
-                // 跑, 发布 blackboard 的责任落到这里, 不能指望循环最后一次迭代
-                if (numMips <= 1u)
-                    builder.getBlackboard().put("SceneHZB"_hs(viewId), hzb);
+                hzb = builder.storage(hzb, rg::AccessType::Write_Only);
+                if (persist)
+                    builder.getBlackboard().put("SceneHZBHistoryWrite"_hs(viewId), hzb);
+                builder.getBlackboard().put("SceneHZB"_hs(viewId), hzb);
             },
-            [&rendererContext](rg::ExecuteContext& context, HZBSeedData& data)
+            [&rendererContext, &sceneHistory](rg::ExecuteContext& context, HZBBuildData& data)
             {
-                static auto& storage = rendererContext.getPassStorage().getOrCreate<HZBPass, HZBPassStorage>();
+                auto& storage = rendererContext.getPassStorage().getOrCreate<HZBPass, HZBPassStorage>();
                 auto& renderBackend = context.getRenderBackend();
 
                 if (!storage.seedShader)
@@ -165,97 +223,101 @@ namespace hyp
                     storage.seedPipeline = createComputePipeline(
                         rendererContext, storage.seedShader->getVariant(), *storage.seedLayout);
                 }
+                if (!storage.reduceShader)
+                {
+                    storage.reduceShader = std::make_shared<PassShader>(
+                        renderBackend.getDevice(),
+                        "HZBReduce",
+                        makeComputeBytecode(renderBackend.getRHIBackend(), GET_PASS_SHADER_BYTECODE(HZBReduce, Compute)));
+                    storage.reduceLayout = createPassBindGroupLayout(renderBackend, generated::kHZBReduce_Bindings);
+                    storage.reducePipeline = createComputePipeline(
+                        rendererContext, storage.reduceShader->getVariant(), *storage.reduceLayout);
+                }
 
                 if (storage.seedCaches.size() <= data.viewId)
                     storage.seedCaches.resize(data.viewId + 1u);
-                auto& cache = storage.seedCaches[data.viewId];
-
-                rhi::TextureView* sceneDepth = context.getTexture(data.sceneDepth);
-                rhi::TextureView* dst = context.getTexture(data.dst);
-                if (cache.needUpdate(sceneDepth, dst))
-                {
-                    cache.update(renderBackend, *storage.seedLayout, [&](rhi::BindGroup& bindGroup)
-                    {
-                        PassBindGroupWriter writer(generated::kHZBSeed_Bindings);
-                        writer.setTexture("SceneDepth", sceneDepth);
-                        writer.setTexture("SceneHZBMip0", dst);
-                        writer.apply(bindGroup);
-                    });
-                }
+                if (storage.reduceCaches.size() <= data.viewId)
+                    storage.reduceCaches.resize(data.viewId + 1u);
+                auto& seedCache = storage.seedCaches[data.viewId];
+                auto& reduceCaches = storage.reduceCaches[data.viewId];
+                if (reduceCaches.size() < data.mipCount)
+                    reduceCaches.resize(data.mipCount);
 
                 auto& cmdList = context.getCommandList();
-                cmdList.bindPipeline(storage.seedPipeline.get());
-                cmdList.setBindGroup(
-                    2, rhi::PipelineBindPoint::Compute,
-                    &storage.seedPipeline->getLayout(), cache.getBindGroup(), {});
-                cmdList.dispatch(data.dispatchGroupCount.x, data.dispatchGroupCount.y, 1u);
-            });
+                rhi::TextureView* mip0 = context.getTexture(data.mips[0]);
 
-        for (uint32_t dstMip = 1u; dstMip < numMips; ++dstMip)
-        {
-            renderGraph.addComputePass<HZBReduceData>(
-                "HZBReduce"_hs(dstMip),
-                [&, dstMip](rg::RenderGraph::Builder& builder, HZBReduceData& data)
+                auto insertMipBarrier = [&](uint32_t baseMip, uint32_t mipCount, rhi::ResourceState oldState, rhi::ResourceState newState)
                 {
-                    data.viewId = viewId;
-                    data.dstMip = dstMip;
-                    data.dispatchGroupCount = dispatchGroupCountFor(mipExtent(baseExtent, dstMip));
+                    rhi::TextureBarrier barrier;
+                    barrier.texture = &mip0->getTexture();
+                    barrier.range = mip0->getDesc().range;
+                    barrier.range.baseMip = baseMip;
+                    barrier.range.mipCount = mipCount;
+                    barrier.oldState = oldState;
+                    barrier.newState = newState;
+                    cmdList.insertBarriers({}, { &barrier, 1 });
+                };
 
-                    rg::TextureHandle src = builder.createSubTexture(
-                        mipTextureName(dstMip - 1u, viewId), hzb, makeMipViewDesc(dstMip - 1u));
-                    data.src = builder.sample(src);
-
-                    rg::TextureHandle dst = builder.createSubTexture(
-                        mipTextureName(dstMip, viewId), hzb, makeMipViewDesc(dstMip));
-                    data.dst = builder.storage(dst, rg::AccessType::Write_Only);
-                    hzb = builder.syncTextures(data.dst, hzb);
-
-                    if (dstMip + 1u == numMips)
-                        builder.getBlackboard().put("SceneHZB"_hs(viewId), hzb);
-                },
-                [&rendererContext](rg::ExecuteContext& context, HZBReduceData& data)
                 {
-                    static auto& storage = rendererContext.getPassStorage().getOrCreate<HZBPass, HZBPassStorage>();
-                    auto& renderBackend = context.getRenderBackend();
+                    rhi::TextureView* sceneDepth = context.getTexture(data.sceneDepth);
+                    rhi::BindGroup* seedBindGroup = seedCache.getOrUpdate(
+                        renderBackend,
+                        *storage.seedLayout,
+                        sceneDepth,
+                        mip0,
+                        [&](rhi::BindGroup& bindGroup)
+                        {
+                            PassBindGroupWriter writer(generated::kHZBSeed_Bindings);
+                            writer.setTexture("SceneDepth", sceneDepth);
+                            writer.setTexture("SceneHZBMip0", mip0);
+                            writer.apply(bindGroup);
+                        });
 
-                    if (!storage.reduceShader)
-                    {
-                        storage.reduceShader = std::make_shared<PassShader>(
-                            renderBackend.getDevice(),
-                            "HZBReduce",
-                            makeComputeBytecode(renderBackend.getRHIBackend(), GET_PASS_SHADER_BYTECODE(HZBReduce, Compute)));
-                        storage.reduceLayout = createPassBindGroupLayout(renderBackend, generated::kHZBReduce_Bindings);
-                        storage.reducePipeline = createComputePipeline(
-                            rendererContext, storage.reduceShader->getVariant(), *storage.reduceLayout);
-                    }
+                    const uint2 groupCount = dispatchGroupCountFor(data.baseExtent);
+                    cmdList.beginComputePass();
+                    cmdList.bindPipeline(storage.seedPipeline.get());
+                    cmdList.setBindGroup(
+                        2, rhi::PipelineBindPoint::Compute,
+                        &storage.seedPipeline->getLayout(), seedBindGroup, {});
+                    cmdList.dispatch(groupCount.x, groupCount.y, 1u);
+                    cmdList.endComputePass();
+                }
 
-                    if (storage.reduceCaches.size() <= data.viewId)
-                        storage.reduceCaches.resize(data.viewId + 1u);
-                    auto& viewCaches = storage.reduceCaches[data.viewId];
-                    if (viewCaches.size() <= data.dstMip)
-                        viewCaches.resize(data.dstMip + 1u);
-                    auto& cache = viewCaches[data.dstMip];
+                for (uint32_t dstMip = 1u; dstMip < data.mipCount; ++dstMip)
+                {
+                    insertMipBarrier(dstMip - 1u, 1u, rhi::ResourceState::Compute_Shader_Storage_Write, rhi::ResourceState::Compute_Shader_Sampled);
 
-                    rhi::TextureView* src = context.getTexture(data.src);
-                    rhi::TextureView* dst = context.getTexture(data.dst);
-                    if (cache.needUpdate(src, dst))
-                    {
-                        cache.update(renderBackend, *storage.reduceLayout, [&](rhi::BindGroup& bindGroup)
+                    rhi::TextureView* src = context.getTexture(data.mips[dstMip - 1u]);
+                    rhi::TextureView* dst = context.getTexture(data.mips[dstMip]);
+                    auto& cache = reduceCaches[dstMip];
+                    rhi::BindGroup* reduceBindGroup = cache.getOrUpdate(
+                        renderBackend,
+                        *storage.reduceLayout,
+                        src,
+                        dst,
+                        [&](rhi::BindGroup& bindGroup)
                         {
                             PassBindGroupWriter writer(generated::kHZBReduce_Bindings);
                             writer.setTexture("SrcHZBMip", src);
                             writer.setTexture("DstHZBMip", dst);
                             writer.apply(bindGroup);
                         });
-                    }
 
-                    auto& cmdList = context.getCommandList();
+                    const uint2 groupCount = dispatchGroupCountFor(mipExtent(data.baseExtent, dstMip));
+                    cmdList.beginComputePass();
                     cmdList.bindPipeline(storage.reducePipeline.get());
                     cmdList.setBindGroup(
                         2, rhi::PipelineBindPoint::Compute,
-                        &storage.reducePipeline->getLayout(), cache.getBindGroup(), {});
-                    cmdList.dispatch(data.dispatchGroupCount.x, data.dispatchGroupCount.y, 1u);
-                });
-        }
+                        &storage.reducePipeline->getLayout(), reduceBindGroup, {});
+                    cmdList.dispatch(groupCount.x, groupCount.y, 1u);
+                    cmdList.endComputePass();
+                }
+
+                if (data.mipCount > 1u)
+                    insertMipBarrier(0u, data.mipCount - 1u, rhi::ResourceState::Compute_Shader_Sampled, rhi::ResourceState::Compute_Shader_Storage_Write);
+                if (data.persist)
+                    sceneHistory.swapSceneHZBHistory();
+            },
+            rg::PassFlags::Skip_Begin_Pass | rg::PassFlags::Skip_End_Pass);
     }
 }

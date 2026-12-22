@@ -1,0 +1,10 @@
+/Binaries/
+/Intermediate/
+/Saved/
+/.vs/
+*.sln
+*.suo
+*.opensdf
+*.sdf
+__pycache__/
+*.pyc

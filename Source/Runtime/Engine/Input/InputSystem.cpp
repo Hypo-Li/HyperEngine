@@ -4,6 +4,21 @@
 
 namespace hyp
 {
+    static_assert(static_cast<int>(KeyboardKey::Space) == GLFW_KEY_SPACE);
+    static_assert(static_cast<int>(KeyboardKey::A) == GLFW_KEY_A);
+    static_assert(static_cast<int>(KeyboardKey::Z) == GLFW_KEY_Z);
+    static_assert(static_cast<int>(KeyboardKey::Digit_0) == GLFW_KEY_0);
+    static_assert(static_cast<int>(KeyboardKey::Escape) == GLFW_KEY_ESCAPE);
+    static_assert(static_cast<int>(KeyboardKey::F1) == GLFW_KEY_F1);
+    static_assert(static_cast<int>(KeyboardKey::F25) == GLFW_KEY_F25);
+    static_assert(static_cast<int>(KeyboardKey::Keypad_0) == GLFW_KEY_KP_0);
+    static_assert(static_cast<int>(KeyboardKey::Left_Shift) == GLFW_KEY_LEFT_SHIFT);
+    static_assert(static_cast<int>(KeyboardKey::Menu) == GLFW_KEY_MENU);
+    static_assert(static_cast<int>(MouseButton::Button_8) == GLFW_MOUSE_BUTTON_8);
+    static_assert(static_cast<int>(GamepadButton::DPad_Up) == GLFW_GAMEPAD_BUTTON_DPAD_UP);
+    static_assert(static_cast<int>(GamepadButton::DPad_Left) == GLFW_GAMEPAD_BUTTON_DPAD_LEFT);
+    static_assert(static_cast<int>(GamepadAxis::Right_Trigger) == GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER);
+
     InputSystem::InputSystem(Window& window) :
         mWindow(window)
     {
@@ -15,7 +30,7 @@ namespace hyp
                     InputEventType::Key_Release : InputEventType::Key_Repeat);
                 mEventQueue.emplace_back(
                     type,
-                    KeyboardData{ uint32_t(key), uint32_t(scancode), uint8_t(mods)},
+                    KeyboardData{ static_cast<KeyboardKey>(key), uint32_t(scancode), uint8_t(mods)},
                     0.0f
                 );
             }
@@ -42,19 +57,28 @@ namespace hyp
         mWindow.setCursorPositionCallback(
             [this](Window* window, double xpos, double ypos)
             {
-                static double lastX = xpos, lastY = ypos;
+                const uint64_t cursorModeRevision = window->getCursorModeRevision();
+                if (!mHasCursorPosition || cursorModeRevision != mLastCursorModeRevision)
+                {
+                    // 捕获模式使用虚拟坐标。切换模式后的首个坐标只用于建立新基准。
+                    mLastCursorX = xpos;
+                    mLastCursorY = ypos;
+                    mLastCursorModeRevision = cursorModeRevision;
+                    mHasCursorPosition = true;
+                    return;
+                }
                 mEventQueue.emplace_back(
                     InputEventType::Mouse_Move,
                     MouseMoveData{
                         float(xpos),
                         float(ypos),
-                        float(xpos - lastX),
-                        float(lastY - ypos)
+                        float(xpos - mLastCursorX),
+                        float(mLastCursorY - ypos)
                     },
                     0.0f
                 );
-                lastX = xpos;
-                lastY = ypos;
+                mLastCursorX = xpos;
+                mLastCursorY = ypos;
             }
         );
         mWindow.setScrollCallback(
@@ -143,7 +167,7 @@ namespace hyp
         auto& lastState = mLastGamepadStates[jid];
         lastState.isConnected = true;
 
-        for (uint32_t b = 0; b < GLFW_GAMEPAD_BUTTON_LAST; ++b)
+        for (uint32_t b = 0; b <= GLFW_GAMEPAD_BUTTON_LAST; ++b)
         {
             uint8_t currPressed = currentState.buttons[b];
             uint8_t lastPressed = lastState.buttons[b];

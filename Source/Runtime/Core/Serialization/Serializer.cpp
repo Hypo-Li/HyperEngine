@@ -222,7 +222,7 @@ namespace hyp
         PropertyFlags flags = property->getFlags();
         if (enumHasAnyFlags(flags, PropertyFlags::Cook_Only) && !mArchive.isCooking())
             return false;
-        if (enumHasAnyFlags(flags, PropertyFlags::Editor_Only) && mArchive.isCooking())
+        if (enumHasAnyFlags(flags, PropertyFlags::Edit_Only) && mArchive.isCooking())
             return false;
         return true;
     }
@@ -337,17 +337,8 @@ namespace hyp
                 Type* declaredType = property ? property->getDeclaredType() : nullptr;
                 if (property && declaredType && declaredType->getName() == propTypeName)
                 {
-                    if (declaredType->getKind() == Type::Kind::Class)
-                    {
-                        Object* propObject = nullptr;
-                        serializeClass(static_cast<Class*>(declaredType), &propObject, 1);
-                        property->setRawValue(structs, &propObject);
-                    }
-                    else
-                    {
-                        void* propPtr = property->getValuePtr(structs);
-                        serializeType(declaredType, propPtr);
-                    }
+                    void* propPtr = property->getValuePtr(structs);
+                    serializeType(declaredType, propPtr);
                 }
                 mArchive.endProperty();
             }
@@ -444,17 +435,8 @@ namespace hyp
                 continue;
             Property* property = properties[i];
             Type* declaredType = property->getDeclaredType();
-            if (declaredType->getKind() == Type::Kind::Class)
-            {
-                Object* propObject = nullptr;
-                serializeClass(static_cast<Class*>(declaredType), &propObject, 1);
-                property->setRawValue(object, &propObject);
-            }
-            else
-            {
-                void* propPtr = property->getValuePtr(object);
-                serializeType(declaredType, propPtr);
-            }
+            void* propPtr = property->getValuePtr(object);
+            serializeType(declaredType, propPtr);
         }
 
         mArchive.endObject();
@@ -573,17 +555,8 @@ namespace hyp
                     Type* declaredType = property ? property->getDeclaredType() : nullptr;
                     if (property && declaredType && declaredType->getName() == propTypeName)
                     {
-                        if (declaredType->getKind() == Type::Kind::Class)
-                        {
-                            Object* propObject = nullptr;
-                            serializeClass(static_cast<Class*>(declaredType), &propObject, 1);
-                            property->setRawValue(objects[i], &propObject);
-                        }
-                        else
-                        {
-                            void* propPtr = property->getValuePtr(objects[i]);
-                            serializeType(declaredType, propPtr);
-                        }
+                        void* propPtr = property->getValuePtr(objects[i]);
+                        serializeType(declaredType, propPtr);
                     }
                     mArchive.endProperty();
                 }
@@ -661,14 +634,14 @@ namespace hyp
             serializeHypHString(static_cast<HypHString*>(special), instance, count);
             break;
         }
-        case Special::Case::BulkData:
+        case Special::Case::HypBulkData:
         {
             serializeBulkData(static_cast<HypBulkData*>(special), instance, count);
             break;
         }
-        case Special::Case::HypSoftRef:
+        case Special::Case::HypObjSoftRef:
         {
-            serializeHypSoftRef(static_cast<HypSoftRef*>(special), instance, count);
+            serializeHypObjSoftRef(static_cast<HypObjSoftRef*>(special), instance, count);
             break;
         }
         }
@@ -1354,7 +1327,7 @@ namespace hyp
         }
     }
 
-    void Serializer::serializeHypSoftRef(HypSoftRef* hypSoftRef, void* instance, size_t count)
+    void Serializer::serializeHypObjSoftRef(HypObjSoftRef* hypObjSoftRef, void* instance, size_t count)
     {
         uint8_t* elements = static_cast<uint8_t*>(instance);
         for (size_t i = 0; i < count; ++i)
@@ -1362,18 +1335,9 @@ namespace hyp
 
             if (!mArchive.isLoading())
             {
-                Guid guid = hypSoftRef->getGuid(elements);
-                HString className = hypSoftRef->getClass(elements)->getName();
-
-                // 只有确认是外部(imported)对象才能顺手登记进导入表——内部对象绝不能这么做,
-                // 否则会跟它真正的 owner 字段抢 export 表的"第一次注册"名额, 导致内容漏写,
-                // 见 SerializeContext::isImported 的注释
-                Object* resolved = hypSoftRef->resolve(elements);
-                if (resolved && mContext.isImported(resolved))
-                {
-                    bool isNew = false;
-                    mContext.getOrRegisterObject(resolved, isNew);
-                }
+                Guid guid = hypObjSoftRef->getGuid(elements);
+                Class* referencedClass = hypObjSoftRef->getClass(elements);
+                HString className = referencedClass ? referencedClass->getName() : HString();
 
                 serializeType(Reflection::getType<Guid>(), &guid);
                 serializeType(Reflection::getType<HString>(), &className);
@@ -1386,10 +1350,10 @@ namespace hyp
                 serializeType(Reflection::getType<Guid>(), &guid);
                 serializeType(Reflection::getType<HString>(), &className);
                 Class* clazz = Reflection::getClass(className);
-                hypSoftRef->set(elements, guid, clazz);
+                hypObjSoftRef->set(elements, guid, clazz);
             }
 
-            elements += hypSoftRef->getSize();
+            elements += hypObjSoftRef->getSize();
         }
     }
 

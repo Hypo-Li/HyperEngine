@@ -120,39 +120,17 @@ public:
         // 错位的数据
         static_assert(sizeof(float3) == 3 * sizeof(float), "hyp::float3 必须是紧凑的 3 float 布局才能直接喂给 Embree");
 
-        mesh->accessLODData(lodLevel, [this, mesh, lodLevel](const Mesh::LODDataView& lod)
+        mesh->accessLODData(lodLevel, [this](const Mesh::LODDataView& lod)
         {
             std::span<const float3> positions = lod.getPositions();
             std::span<const uint32_t> indices = lod.getIndices();
-
-            // indices 是按 submesh(glTF primitive)各自局部编号的(0 起始, 相对这个 submesh
-            // 自己的顶点区间), 顶点数据则是各 submesh 依次拼接进同一段连续缓冲区——两者要配
-            // 起来必须给每个 submesh 的索引各自加上它自己的 vertexOffset, 换算成相对
-            // positions 整个数组的绝对下标。渲染路径是靠 draw call 的 vertexOffset 参数
-            // (GeometryProxy::Section::vertexOffset, 见 Mesh.cpp::updateGeometryProxy)
-            // 让 GPU 做这个换算, 这里没有等价的机制, 必须显式做。只有一个 submesh 时
-            // vertexOffset 恒为 0, 局部索引正好等于全局索引, 这个换算被巧合掩盖——这也是
-            // 为什么这个 bug 只在有 2 个以上材质(submesh)的网格上才会表现出来(第二个及
-            // 之后的 submesh 全部读到错误的顶点, BVH 里那部分三角形形状是乱的)
-            std::vector<uint32_t> globalIndices(indices.begin(), indices.end());
-            const uint32_t submeshCount = mesh->getSubmeshCount(lodLevel);
-            for (uint32_t s = 0; s < submeshCount; ++s)
-            {
-                const int32_t vertexOffset = mesh->getSubmeshVertexOffset(lodLevel, s);
-                if (vertexOffset == 0)
-                    continue;
-
-                const uint32_t indexOffset = mesh->getSubmeshIndexOffset(lodLevel, s);
-                const uint32_t indexCount = mesh->getSubmeshIndexCount(lodLevel, s);
-                const uint32_t indexEnd = std::min(indexOffset + indexCount, static_cast<uint32_t>(globalIndices.size()));
-                for (uint32_t i = indexOffset; i < indexEnd; ++i)
-                    globalIndices[i] = static_cast<uint32_t>(static_cast<int64_t>(globalIndices[i]) + vertexOffset);
-            }
+            if (positions.empty() || indices.empty())
+                return;
 
             // queryNearestPoint 的最近点计算需要原始三角形顶点数据(见 closestPointCallback),
             // Embree 内部只留自己 memcpy 的一份、不提供读回接口, 这里额外自己存一份
             mPositions.assign(positions.begin(), positions.end());
-            mIndices = std::move(globalIndices);
+            mIndices.assign(indices.begin(), indices.end());
 
             mDevice = rtcNewDevice(nullptr);
             mScene = rtcNewScene(mDevice);
@@ -186,6 +164,9 @@ public:
 
     std::optional<RayCastHit> castRay(const float3& origin, const float3& direction, float maxDistance) const override
     {
+        if (!mScene)
+            return std::nullopt;
+
         RTCRayHit rayHit{};
         rayHit.ray.org_x = origin.x;
         rayHit.ray.org_y = origin.y;
@@ -209,6 +190,9 @@ public:
 
     std::optional<NearestPointHit> queryNearestPoint(const float3& point, float maxRadius) const override
     {
+        if (!mScene)
+            return std::nullopt;
+
         RTCPointQuery query{};
         query.x = point.x;
         query.y = point.y;
@@ -244,23 +228,21 @@ std::unique_ptr<MeshBVH> createMeshBVH(Mesh* mesh, uint32_t lodLevel)
 
 MeshTwoSidedInfo buildMeshTwoSidedInfo(Mesh* mesh, uint32_t lodLevel)
 {
-    const uint32_t triangleCount = mesh->getLODIndexCount(lodLevel) / 3;
+    const Mesh::LOD& lod = mesh->getLOD(lodLevel);
+    const uint32_t triangleCount = lod.indexCount / 3;
 
     MeshTwoSidedInfo info;
     info.perTriangleTwoSided.assign(triangleCount, false);
 
-    const uint32_t submeshCount = mesh->getSubmeshCount(lodLevel);
-    for (uint32_t s = 0; s < submeshCount; ++s)
+    for (const Mesh::Section& section : lod.sections)
     {
-        const uint32_t materialIndex = mesh->getSubmeshMaterialIndex(lodLevel, s);
+        const uint32_t materialIndex = section.materialIndex;
         const bool twoSided = materialIndex < mesh->getMaterialCount()
             ? isMaterialDoubleSided(mesh->getMaterial(materialIndex))
             : false;
 
-        const uint32_t indexOffset = mesh->getSubmeshIndexOffset(lodLevel, s);
-        const uint32_t indexCount = mesh->getSubmeshIndexCount(lodLevel, s);
-        const uint32_t triStart = indexOffset / 3;
-        const uint32_t triCount = indexCount / 3;
+        const uint32_t triStart = section.firstIndex / 3;
+        const uint32_t triCount = section.indexCount / 3;
         for (uint32_t t = triStart; t < triStart + triCount && t < triangleCount; ++t)
             info.perTriangleTwoSided[t] = twoSided;
     }

@@ -1,15 +1,19 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "MaterialTemplate.h"
 
 namespace hyp
 {
-    class MaterialInstance : public Material
+    class HYP_API MaterialInstance : public Material
     {
         REFLECT_CLASS(MaterialInstance)
+        friend class MaterialTemplate;
     public:
         MaterialInstance();
 
         ~MaterialInstance();
+
+        void preDestroy() override;
 
         void finalizeLoad() override;
 
@@ -22,34 +26,20 @@ namespace hyp
 
         struct ParameterOverride
         {
+            HString name;
             bool enabled = false;
-            MaterialParameterValue value;
+            // nullopt 表示这个参数从未被设置过
+            std::optional<MaterialParameterValue> value;
         };
 
-        bool setParameterOverriddenValue(HString name, const MaterialParameterValue& value);
+        bool setParameterOverriddenValue(uint32_t index, const MaterialParameterValue& value);
 
-        void setParameterOverrideEnabled(HString name, bool enabled);
+        void setParameterOverrideEnabled(uint32_t index, bool enabled);
 
-        // Raw override state (enabled flag + stored value) for a single parameter, or nullptr if
-        // this parameter has never been touched on this instance (equivalent to enabled=false,
-        // inheriting the template's default). Unlike getParameterEffectiveValue(), this doesn't
-        // resolve the fallback — callers that need to render/toggle the override UI itself
-        // (checkbox state, reset-button comparison against the template default) need the raw
-        // state, not the resolved value.
-        const ParameterOverride* getParameterOverride(HString name) const;
+        // Raw override state (not resolved against the template default), or nullptr if index is out of range.
+        const ParameterOverride* getParameterOverride(uint32_t index) const;
 
         std::optional<MaterialParameterValue> getParameterEffectiveValue(uint32_t index) const;
-
-        std::optional<MaterialParameterValue> getParameterEffectiveValue(HString name) const;
-
-        void setBlendModeOverride(std::optional<BlendMode> blendMode) noexcept;
-
-        std::optional<BlendMode> getBlendModeOverride() const noexcept
-        {
-            return mBlendModeOverride;
-        }
-
-        BlendMode getEffectiveBlendMode() const noexcept;
 
         void setAlphaCutoffOverride(std::optional<float> alphaCutoff) noexcept;
 
@@ -78,9 +68,7 @@ namespace hyp
 
         void createMaterialProxy(MaterialProxyHandle handle) override;
 
-        void unrefMaterialShader();
-
-        void updateParameter(HString parameterName);
+        void updateParameter(uint32_t index);
 
         void updateAllParameters();
 
@@ -91,19 +79,17 @@ namespace hyp
         void syncResourceObserver();
 
     private:
-        TRef<MaterialTemplate> mTemplate;
-        std::unordered_map<HString, ParameterOverride> mParameterOverrides;
+        MaterialTemplate* mTemplate = nullptr;
+        // 下标对齐模板的参数下标, 模板为空时为空
+        std::vector<ParameterOverride> mParameterOverrides;
 
-        std::optional<BlendMode> mBlendModeOverride;
         std::optional<float> mAlphaCutoffOverride;
         std::optional<bool> mDoubleSidedOverride;
-
-        MaterialShaderHandle mShaderHandle;
 
         MaterialResourceObserver mResourceObserver;
     };
 
-    template <> Type* Reflection::createType<MaterialInstance::ParameterOverride>();
+    template <> HYP_API Type* Reflection::createType<MaterialInstance::ParameterOverride>();
 
-    template <> Type* Reflection::createType<MaterialInstance>();
+    template <> HYP_API Type* Reflection::createType<MaterialInstance>();
 }

@@ -1,23 +1,27 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Mesh.h"
+#include <memory>
 #include <optional>
 #include <span>
 
 #include <Core/Common/Hash.h>
 #include <RenderBase/MeshShapeTypes.h>
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
+#include <Renderer/VirtualGeometry/VirtualGeometryFormat.h>
 
 namespace hyp
 {
     // 形状固定不变(不参与骨骼蒙皮/顶点动画)才成立的距离场/Mesh Card 烘焙数据和对应的
     // GPU 几何代理创建, 都只属于 StaticMesh
-    class StaticMesh : public Mesh
+    class HYP_API StaticMesh : public Mesh
     {
         REFLECT_CLASS(StaticMesh)
     public:
         StaticMesh() = default;
 
         ~StaticMesh() noexcept;
+        void preDestroy() override;
 
         // 网格自己的距离场密度倍率——是一个作者设定(跟 minScreenPercentage 一样是持久化
         // 属性, 不是烘焙出来的派生数据), 独立于 mDistanceFieldData 是否已经生成。默认 1.0
@@ -39,7 +43,7 @@ namespace hyp
         // denseDistances 是体素角点采样, size() 必须等于 (resolution.x+1)*(resolution.y+1)*(resolution.z+1), 且已经是
         // 经过窄带裁剪的值(窄带外的体素统一等于 +narrowBandDistance)——不做单独的 Bake
         // 逻辑, 调用方(MeshUtility)只管把稠密网格算出来传进来, 分块/稀疏化压缩+量化编码是这个
-        // 函数内部的事: 按 brick 分块(分块常量定义在 RenderBase/DistanceFieldBrickAtlas.h,
+        // 函数内部的事: 按 brick 分块(分块常量定义在 RenderBase/GpuResource/DistanceFieldBrickAtlas.h,
         // Mesh 和渲染端共用同一份, 见 kDistanceFieldBrickSize/kDistanceFieldUniqueBrickSize), 一整块
         // 体素值都等于 narrowBandDistance
         // (说明整块都在窄带外, 没有表面细节)的块直接丢弃、只在 indirection 表里标记
@@ -77,11 +81,42 @@ namespace hyp
             return mDistanceFieldData->narrowBandDistance;
         }
 
-        // 目前没有任何调用方需要读回 brickData/brickIndirection 本身——真正需要读原始体素
-        // 值的消费方(比如 MeshShapeProxy)是 StaticMesh 自己的成员函数(createMeshShapeProxy),
-        // 已经有权限直接摸 mDistanceFieldData, 照抄 createGeometryProxy() 对 lod.vertexData
-        // 的做法(用完就地 load/unload, 不经过任何公开包装)就够了, 不需要为此专门开一个
-        // 公开的 CPU 端读接口
+        bool isVirtualGeometry() const noexcept
+        {
+            return mIsVirtualGeometry;
+        }
+
+        void setVirtualGeometry(bool value)
+        {
+            if (mIsVirtualGeometry == value)
+                return;
+
+            mIsVirtualGeometry = value;
+            if (!value)
+            {
+                mVirtualGeometryData.reset();
+                mVirtualGeometryMeshSource.reset();
+            }
+            notifyGeometryChanged(GeometryChangeFlags::VirtualGeometry);
+        }
+
+        // 只对 isVirtualGeometry() 的网格有效; 先查 DDC, 未命中才通过 IMeshUtility 同步构建并写回
+        void ensureVirtualGeometryData();
+
+        // 不是 VG 网格或数据不可用时返回空
+        std::shared_ptr<const vg::MeshSource> getVirtualGeometryMeshSource();
+
+        bool hasVirtualGeometryData() const noexcept
+        {
+            return mVirtualGeometryData.has_value();
+        }
+
+        std::span<const uint8_t> getVirtualGeometryMetadata() const noexcept
+        {
+            assert(mVirtualGeometryData);
+            return mVirtualGeometryData->metadata;
+        }
+
         // cards 是 MeshCard 的完整数组(局部空间), meshCardsBounds 是生成时用的(padding过
         // 的)网格包围盒, mostlyTwoSided 是生成时判定的双面材质占比结果, 不影响运行时逻辑,
         // 纯粹是"为什么这个网格只生成了这么少张卡"的诊断信息
@@ -134,8 +169,9 @@ namespace hyp
         // key 混入 LOD0 几何内容哈希 + 全部烘焙参数(含 mDistanceFieldResolutionScale)+ 存储
         // 格式版本号——几何、参数、存储格式任何一项变化都会让 key 变, 天然表现为"缓存
         // 未命中, 重新烘焙", 不需要显式失效逻辑
-        // 非 const: 需要临时 load/unload LOD0 的 BulkData 才能读到字节内容参与哈希
         uint128_t computeDistanceFieldCacheKey();
+
+        uint128_t computeVirtualGeometryCacheKey();
 
         // 供 DDC 存取用: 打包/解包的是 mDistanceFieldData 已经稀疏化压缩+量化编码过的 brick
         // 表示, 不是稠密网格——避免每次缓存命中都要重新跑一遍 setDistanceFieldData() 的
@@ -149,7 +185,7 @@ namespace hyp
 
         // 分块参数(brick 边长/有效覆盖范围/无效哨兵值)不在这里定义——它们是 CPU(这里的
         // 打包/稀疏化)和 GPU(RenderBase::MeshShapeProxy 的间接索引重写、DistanceFieldBrickAtlas
-        // 的槽位形状)共用的同一份存储格式常量, 唯一定义在 RenderBase/DistanceFieldBrickAtlas.h
+        // 的槽位形状)共用的同一份存储格式常量, 唯一定义在 RenderBase/GpuResource/DistanceFieldBrickAtlas.h
         // 里(kDistanceFieldBrickSize/kDistanceFieldUniqueBrickSize/kInvalidDistanceFieldBrickIndex), 数值改变
         // 会让已经存盘的资产失效(需要重新烘焙)。这几个常量只在 StaticMesh.cpp 的实现里用到,
         // 不出现在这个头文件的任何声明中, 所以这里不 include 那个头, 只在 .cpp 里引用。
@@ -198,12 +234,27 @@ namespace hyp
 
         CardData mCardData;
 
+        bool mIsVirtualGeometry = false;
+
+        // 编辑期 streamingData 为空, 页数据只存在 DDC 的数据条目里, 元数据里记着它的 key
+        struct VirtualGeometryData
+        {
+            std::vector<uint8_t> metadata;
+            BulkData streamingData;
+        };
+
+        std::optional<VirtualGeometryData> mVirtualGeometryData;
+
+        std::shared_ptr<const vg::MeshSource> mVirtualGeometryMeshSource;
+
         MeshShapeProxyHandle mMeshShapeProxy;
     };
 
-    template <> Type* Reflection::createType<StaticMesh::DistanceFieldData>();
+    template <> HYP_API Type* Reflection::createType<StaticMesh::DistanceFieldData>();
 
-    template <> Type* Reflection::createType<StaticMesh::CardData>();
+    template <> HYP_API Type* Reflection::createType<StaticMesh::CardData>();
 
-    template <> Type* Reflection::createType<StaticMesh>();
+    template <> HYP_API Type* Reflection::createType<StaticMesh::VirtualGeometryData>();
+
+    template <> HYP_API Type* Reflection::createType<StaticMesh>();
 }

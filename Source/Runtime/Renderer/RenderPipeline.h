@@ -1,10 +1,10 @@
 #pragma once
 #include <vector>
 
-#include "SceneProxy.h"
-#include "SceneView.h"
-#include "RendererContext.h"
-#include "CameraProxy.h"
+#include <Renderer/Proxy/SceneProxy.h>
+#include <Renderer/SceneView.h>
+#include <Renderer/RendererContext.h>
+#include <Renderer/Proxy/CameraProxy.h>
 
 #include <RenderBase/RenderGraph/RenderGraph.h>
 

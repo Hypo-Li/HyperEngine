@@ -10,6 +10,24 @@ namespace hyp::ed
     {
     }
 
+    void EditorWindow::notifyDeactivated()
+    {
+        updateVisible(false);
+    }
+
+    void EditorWindow::updateVisible(bool visible)
+    {
+        if (mVisible == visible)
+            return;
+        mVisible = visible;
+        if (!visible)
+        {
+            mFocused = false;
+            mHovered = false;
+        }
+        onVisibilityChanged();
+    }
+
     void EditorWindow::draw()
     {
         if (!mOpen)
@@ -20,6 +38,7 @@ namespace hyp::ed
             // 窗口就直接返回, 不会再检查这个焦点是不是过期的)。
             mFocused = false;
             mHovered = false;
+            updateVisible(false);
             return;
         }
         if (mFocusRequested)
@@ -40,6 +59,7 @@ namespace hyp::ed
         // IsWindowFocused() 永远是 false, isFocused() 也就永远是 false。
         mFocused = visible && ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
         mHovered = visible && ImGui::IsWindowHovered();
+        updateVisible(visible);
         if (visible)
             onDraw();
         ImGui::End();

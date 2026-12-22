@@ -39,6 +39,19 @@ namespace hyp
         }
     }
 
+    // 仅在标记轮次回绕时清零轮次，以及按指定轮次收集未标记的活跃对象。
+    template<ObjectType T, ObjectType Base, AllocateFrequency ALLOC_FREQ>
+    void TClass<T, Base, ALLOC_FREQ>::clearGCMarks() noexcept
+    {
+        mObjectMemoryPool.forEachActive([](T* value) { Object* object = value; object->mGCMarkEpoch = 0; });
+    }
+
+    template<ObjectType T, ObjectType Base, AllocateFrequency ALLOC_FREQ>
+    void TClass<T, Base, ALLOC_FREQ>::collectUnmarkedActive(std::vector<Object*>& out, uint32_t markEpoch) const
+    {
+        mObjectMemoryPool.forEachActive([&](T* value) { Object* object = value; if (object->mGCMarkEpoch != markEpoch) out.push_back(object); });
+    }
+
     template<ObjectType T, ObjectType Base, AllocateFrequency ALLOC_FREQ>
     inline T* TClass<T, Base, ALLOC_FREQ>::allocate(ObjectHandle& handle)
     {
@@ -59,6 +72,12 @@ namespace hyp
         return handle.clazz == this && mObjectMemoryPool.isValid(handle);
     }
 
+    template<ObjectType T, ObjectType Base, AllocateFrequency ALLOC_FREQ>
+    inline Object* TClass<T, Base, ALLOC_FREQ>::resolve(ObjectHandle handle) const noexcept
+    {
+        return handle.clazz == this ? filterRetired(mObjectMemoryPool.resolve(handle)) : nullptr;
+    }
+
     template <ObjectType T, ObjectType Base, AllocateFrequency ALLOC_FREQ>
     template <typename Declared>
     TProperty<Declared, T>* TClass<T, Base, ALLOC_FREQ>::addProperty(HString name, Declared T::* memberPtr, CopyPolicy copyPolicy, PropertyFlags flags)
@@ -76,7 +95,7 @@ namespace hyp
 
     template <ObjectType T, ObjectType Base, AllocateFrequency ALLOC_FREQ>
     TClass<T, Base, ALLOC_FREQ>::TClass(HString name)
-        : Class(name, sizeof(T), findBaseClass(), createDefaultObject())
+        : Class(name, sizeof(T), findBaseClass(), createDefaultObject<T>())
     {
         if constexpr (!std::is_same_v<T, Object>)
             addDerivedToBase(getBaseClass(), this);
@@ -89,14 +108,5 @@ namespace hyp
             return nullptr;
         else
             return static_cast<Class*>(Reflection::getType<Base>());
-    }
-
-    template <ObjectType T, ObjectType Base, AllocateFrequency ALLOC_FREQ>
-    TRef<Object> TClass<T, Base, ALLOC_FREQ>::createDefaultObject()
-    {
-        if constexpr (std::is_abstract_v<T>)
-            return nullptr;
-        else
-            return createObject<T>(nullptr, ObjectFlags::Default_Object);
     }
 }

@@ -1,10 +1,7 @@
 // Mesh Card 捕获: 把网格实际材质从某张 card 的正交视角画到 SurfaceCacheAtlas 共享图集的对应
 // 页里, 只输出 albedo, 不做光照。
 //
-// 跟 Opaque.slang 最大的区别: 顶点/片元变换不经过 Common/Binding.slang 里的 uViewData/
-// sInstanceData——这个 Pass 一次只画一个场景实例的一张 card, 不需要批量 draw 的 sIndices
-// 间接索引, 也不需要大世界坐标的 tile+offset 重定基(那一套是为了给"可能离原点很远的相机"
-// 保证精度, card 捕获完全用不上相机这个概念)。整个变换直接在网格自己的局部空间里完成:
+// 光栅投影在网格局部空间中进行。材质求值使用实例变换，以 card 中心为相对世界坐标原点:
 //
 //   positionOS --(减 card 中心、投影到 card 自己的三个轴)--> card 视图空间 --(除以半宽/半高/
 //   深度范围)--> 裁剪空间
@@ -15,7 +12,7 @@
 //
 // 仍然要 #include Binding.slang: 材质模板生成的 evaluateMaterial() 实现(makeShaderSource()
 // 拼接进来的那部分)采样贴图时引用的是这里面声明的 BindlessTexture2Ds/BindlessSamplers 等 bindless 数组符号,
-// 这些是全局 set0 数据, 跟"要不要用 uViewData/sInstanceData"无关——引擎在 FrameContext 里
+// 这些是全局 set0 数据——引擎在 FrameContext 里
 // 每帧开头就已经统一把 set0 绑好了(不区分是不是这个 Pass 自己需要), 这里只是补上 Slang
 // 编译期需要的符号声明, 不代表又绕回去依赖每相机的 ViewData
 #include <Common/Binding.slang>
@@ -50,6 +47,7 @@ struct CardCapturePushConstants
     // 逐字段对应
     uint pixelExtentX;
     uint pixelExtentY;
+    uint instanceIndex;
 };
 [[vk::push_constant]]
 CardCapturePushConstants PC;
@@ -59,9 +57,7 @@ struct VSOuput
     float4 svPosition : SV_Position;
     float3 normalOS : TEXCOORD0;
     float4 tangentOS : TEXCOORD1;
-    // card 自己的正交相机(=cardCenter)是这条 Pass 唯一有意义的"相机", 直接照抄 VertexMain
-    // 算好的 positionOS - cardCenter, 不接 mi.positionRWS 惯常的"绝对世界坐标定向、相机相对
-    // 原点"那套语义(见下面 makeMaterialInput 的注释)
+    // 相对于 card 中心的局部位置，供片元阶段转换为相对世界坐标。
     float4 cardRelativePositionOS : TEXCOORD2;
 #if VERTEX_HAS_COLOR
     float4 color : TEXCOORD3;
@@ -80,18 +76,19 @@ struct VSOuput
 #endif
 };
 
-// 材质求值不需要真的处在"世界空间"——这条 Pass 里从头到尾都在网格自己的局部空间/card
-// 视图空间打转, 从没经过世界空间。normalWS/tangentWS/viewDirWS/positionRWS 这几个字段名字是
-// 跟 Opaque.slang 共用的通用结构体(MaterialIO.slang), 这里塞进去的实际是局部空间向量——材质
-// 函数只做向量代数(法线贴图混合、菲涅尔之类), 不关心具体是哪个坐标系, 只要求调用方自己内部
-// 一致, 这里全程用局部空间就是自洽的。positionRWS 同理: 这条 Pass 每次 draw call 的"相机"就是
-// push constant 传入的 card 中心, 所以直接用 positionOS - cardCenter, 不是真正的世界坐标。
-MaterialInput makeMaterialInput(in VSOuput vsout, in float3 viewDirOS)
+// 光栅化在局部空间进行，材质输入使用以 card 中心为原点的相对世界空间。
+MaterialInput makeMaterialInput(in VSOuput vsout, in float3 viewDirOS, bool isFrontFace)
 {
+    const InstanceData instance = sInstanceData[PC.instanceIndex];
+    const float3 cardCenter = float3(PC.cardCenterX, PC.cardCenterY, PC.cardCenterZ);
+    const WorldCoord cardOrigin = addWorldOffset(instance.objectToWorld.getTranslation(), mul(cardCenter, instance.objectToWorldRS));
     MaterialInput mi;
-    mi.twoSidedSign = 1.0;
-    mi.normalWS = normalize(vsout.normalOS);
-    mi.tangentWS = float4(normalize(vsout.tangentOS.xyz), vsout.tangentOS.w);
+    mi.instanceIndex = PC.instanceIndex;
+    mi.subInstanceIndex = 0;
+    const float facingSign = isFrontFace ? 1.0 : -1.0;
+    mi.twoSidedSign = facingSign;
+    mi.normalWS = normalize(mul(vsout.normalOS, instance.objectToWorldNormalRot)) * facingSign;
+    mi.tangentWS = float4(normalize(mul(vsout.tangentOS.xyz, instance.objectToWorldRS)), vsout.tangentOS.w * facingSign);
 #if VERTEX_HAS_COLOR
     mi.color = vsout.color;
 #else
@@ -129,18 +126,19 @@ MaterialInput makeMaterialInput(in VSOuput vsout, in float3 viewDirOS)
     mi.texCoords[3] = mi.texCoords[LAST_TEXCOORD_INDEX];
 #endif
 
-    mi.viewDirWS = viewDirOS;
-    mi.positionRWS = vsout.cardRelativePositionOS;
-    // 世界空间就是局部空间、相机是 card 中心, 平移取 cardCenter 才能把 positionRWS 还原成局部位置
-    mi.relativeWorldToObject = float3x4(
-        float4(1, 0, 0, PC.cardCenterX),
-        float4(0, 1, 0, PC.cardCenterY),
-        float4(0, 0, 1, PC.cardCenterZ)
-    );
+    mi.viewDirWS = normalize(mul(viewDirOS, instance.objectToWorldRS));
+    mi.positionRWS = float4(mul(vsout.cardRelativePositionOS.xyz, instance.objectToWorldRS), vsout.cardRelativePositionOS.w);
+    mi.pixelPosition = vsout.svPosition.xyz;
+    mi.viewportSize = float2(PC.pixelExtentX, PC.pixelExtentY);
+    mi.positionWS = addWorldOffset(cardOrigin, mi.positionRWS.xyz);
+    mi.relativeWorldToObject = calculateRelativeWorldToObject(instance.worldToObjectRS, instance.objectToWorld.getTranslation(), cardOrigin);
     mi.time = uFrameData.wrappedTime;
+    mi.frameIndex = uFrameData.frameIndex;
     return mi;
 }
 
+[MATERIAL_CONSTANTS]
+[MATERIAL_RESOURCES]
 [MATERIAL_IMPLEMENTATION]
 
 [shader("vertex")]
@@ -224,19 +222,19 @@ VSOuput VertexMain(in VSInput input)
     // 是反过来的(见上面的注释: z 越大越靠近相机), 所以这里要取负, 不能直接抄 cardViewPos.z
     output.cardRelativePositionOS = float4(rel, -cardViewPos.z);
 #if VERTEX_HAS_COLOR
-    output.color = getColor(input);
+    output.color = input.loadColor(0);
 #endif
 #if VERTEX_HAS_TEXCOORD0
-    output.texCoord0 = getTexCoord0(input);
+    output.texCoord0 = input.loadTexCoord(0, 0);
 #endif
 #if VERTEX_HAS_TEXCOORD1
-    output.texCoord1 = getTexCoord1(input);
+    output.texCoord1 = input.loadTexCoord(1, 0);
 #endif
 #if VERTEX_HAS_TEXCOORD2
-    output.texCoord2 = getTexCoord2(input);
+    output.texCoord2 = input.loadTexCoord(2, 0);
 #endif
 #if VERTEX_HAS_TEXCOORD3
-    output.texCoord3 = getTexCoord3(input);
+    output.texCoord3 = input.loadTexCoord(3, 0);
 #endif
     return output;
 }
@@ -249,7 +247,7 @@ struct FSOutput
 };
 
 [shader("fragment")]
-FSOutput FragmentMain(in VSOuput vsout)
+FSOutput FragmentMain(in VSOuput vsout, bool isFrontFace : SV_IsFrontFace)
 {
     // 正交视角下"看向表面"的方向对整张 card 恒定, 就是 card 自己的朝外法线取反——不需要
     // 逐像素重新算
@@ -257,25 +255,24 @@ FSOutput FragmentMain(in VSOuput vsout)
     getMeshCardDirectionAxes(PC.directionIndex, axisX, axisY, axisZ);
     float3 viewDirOS = -axisZ;
 
-    MaterialInput mi = makeMaterialInput(vsout, viewDirOS);
+    MaterialInput mi = makeMaterialInput(vsout, viewDirOS, isFrontFace);
     MaterialOutput mo;
     evaluateMaterial(mi, mo);
 
 #if BLEND_MODE == BLEND_MODE_MASKED
-    if (mo.opacity < ALPHA_CUTOFF)
+    if (mo.opacity < BuiltinAlphaCutoff)
         discard;
 #endif
 
-    // 法线跟 Opaque.slang 同一套 TBN 构建方式, 只是"世界空间"这里换成网格局部空间(这个
-    // Pass 全程没有真正的世界空间概念, 见文件顶部注释)。存进 UNORM8 前要 *0.5+0.5 映射到
-    // [0,1], 跟 UE CardCaptureAtlas 的 NormalAtlas(UNORM float4)是同一个编码
-    const float3 bitangentOS = normalize(cross(mi.normalWS, mi.tangentWS.xyz)) * mi.tangentWS.w;
-    const float3x3 tangentToObject = float3x3(mi.tangentWS.xyz, bitangentOS, mi.normalWS);
+    // 材质在世界空间求值，Atlas 保存对象空间法线。
+    const float3 bitangentWS = normalize(cross(mi.normalWS, mi.tangentWS.xyz)) * mi.tangentWS.w;
+    const float3x3 tangentToWorld = float3x3(mi.tangentWS.xyz, bitangentWS, mi.normalWS);
 #if TANGENT_SPACE_NORMAL
-    const float3 normalOS = mul(mo.normal, tangentToObject);
+    const float3 normalWS = normalize(mul(mo.normal, tangentToWorld));
 #else
-    const float3 normalOS = mo.normal;
+    const float3 normalWS = normalize(mo.normal);
 #endif
+    const float3 normalOS = normalize(mul(normalWS, transpose(sInstanceData[PC.instanceIndex].objectToWorldRS)));
 
     // UE EnvBRDFApproxFullyRough(BRDF.ush:648-654): 镜面反照率按完全粗糙近似折算成等效漫反射项(×0.4524)叠加进 albedo
     float3 diffuseColor = mo.baseColor - mo.baseColor * mo.metallic;

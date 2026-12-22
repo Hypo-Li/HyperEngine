@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <string_view>
 #include <array>
 #include <vector>
@@ -44,7 +45,7 @@ namespace hyp
         struct Block
         {
             std::array<char, kBlockSize> data;
-            uint16_t offset = 0;
+            uint32_t offset = 0;
         };
 
         std::unordered_multimap<size_t, HStringId> mHashIdMap;
@@ -59,7 +60,7 @@ namespace hyp
         std::shared_mutex mFullStringMutex;
     };
 
-    class HString
+    class HYP_API HString
     {
         friend class HStringPool;
     public:

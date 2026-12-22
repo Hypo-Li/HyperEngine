@@ -27,7 +27,7 @@ namespace hyp::vk
             {
                 std::snprintf(hex + i * 2, 3, "%02x", uuid[i]);
             }
-            return Platform::getExecutableDir() / "Cache" / "PipelineCache" / (std::string(hex, hex + VK_UUID_SIZE * 2) + ".bin");
+            return Platform::getExecutableDir() / "Caches" / "PipelineCache" / (std::string(hex, hex + VK_UUID_SIZE * 2) + ".bin");
         }
     }
 

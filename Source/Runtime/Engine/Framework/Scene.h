@@ -1,19 +1,22 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <limits>
 #include <memory>
 #include <span>
 #include <unordered_map>
 
 #include "Entity.h"
+#include "../Input/InputMapping.h"
+#include "../Script/ScriptSystem.h"
 
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 #include <Renderer/RendererDefines.h>
 
 namespace hyp
 {
     enum class PlayState
     {
-        Stoped,
+        Stopped,
         Playing,
         Paused,
     };
@@ -67,7 +70,7 @@ namespace hyp
         float distance = 0.0f;
     };
 
-    class Scene : public Object
+    class HYP_API Scene : public Object
     {
         REFLECT_CLASS(Scene)
     public:
@@ -83,6 +86,11 @@ namespace hyp
 
         virtual ~Scene() noexcept;
 
+        void preDestroy() override;
+        void visitObjectReferences(ObjectReferenceVisitor& visitor) const override;
+
+        void flushPendingDestroy();
+
         void finalizeLoad() override;
 
         Entity* createEntity(HString name);
@@ -95,12 +103,15 @@ namespace hyp
         // copyObject() 的 newOwner 参数)已经以这个 Scene 作为 owner。
         void registerEntity(Entity* entity);
 
-        std::span<const TRef<Entity>> getEntities() const noexcept
+        std::span<Entity* const> getEntities() const noexcept
         {
             return mEntities;
         }
 
         Entity* findEntity(Guid guid) const noexcept;
+
+        // 进入待销毁列表的 Entity 立刻查不到
+        Entity* findEntity(HString name) const noexcept;
 
         static constexpr size_t kInvalidIndex = std::numeric_limits<size_t>::max();
 
@@ -142,12 +153,9 @@ namespace hyp
         // 子 Folder 和成员并入父级(没有父级则子 Folder 成为根、成员变成未归档)
         bool removeFolder(HString name);
 
-        // 单归属, 自动从旧 Folder 摘掉, 追加到新 Folder 末尾; folderName 为空等价于
-        // removeEntityFromFolder。有父节点的 Entity 不能归档
+        // 单归属, 自动从旧 Folder 摘掉, 追加到新 Folder 末尾。有父节点的 Entity 不能归档。
+        // folderName 为空表示取消归档(追加到未归档根序列末尾), 返回之前是否在某个 Folder 里
         bool moveEntityToFolder(Entity* entity, HString folderName);
-
-        // 返回之前是否在某个 Folder 里。变成未归档之后追加到未归档根序列末尾
-        bool removeEntityFromFolder(Entity* entity);
 
         // Entity 的父节点变了时由 Entity 调用
         void onEntityReparented(Entity* entity);
@@ -165,11 +173,23 @@ namespace hyp
 
         void unregisterComponent(Component* component);
 
+        void unregisterComponentImmediate(Component* component);
+
         // 只应在 component 当前确实待在 oldGroup 对应的数组里时调用(Registered 或
         // Pending_Unregister 状态)——Component::setTickGroup() 自己负责判断这个前提成不成立。
         void moveComponentTickGroup(Component* component, TickGroup oldGroup, TickGroup newGroup);
 
         void tick(float deltaTime);
+
+        ScriptSystem& getScriptSystem() noexcept
+        {
+            return mScriptSystem;
+        }
+
+        const ScriptSystem& getScriptSystem() const noexcept
+        {
+            return mScriptSystem;
+        }
 
         void registerTransformListener(Transform* transform, ITransformListener* listener);
 
@@ -182,6 +202,17 @@ namespace hyp
         void unregisterLumenStateListener(ILumenStateListener* listener);
 
         SceneProxyHandle getOrCreateSceneProxy();
+
+        // 实体的加入/销毁, 以及任一实体的 getChangeVersion() 变化时自增, 不含 Transform 的变化
+        uint32_t getChangeVersion() const noexcept
+        {
+            return mChangeVersion;
+        }
+
+        void markChanged() noexcept
+        {
+            ++mChangeVersion;
+        }
 
         // 转发给渲染线程的 SceneProxy::setLumenEnabled()——显式开关, 不是靠"有没有 mesh
         // 烘焙过 Card 数据"隐式推出来的; 真正的创建(两张 2048x2048 atlas 纹理)延迟到渲染
@@ -224,6 +255,14 @@ namespace hyp
 
         void setPlayState(PlayState state);
 
+        InputMapping* getInputMapping() const noexcept
+        {
+            return mInputMapping;
+        }
+
+        // Playing/Paused 期间调用会立刻替换 PlayerInput 里生效的映射
+        void setInputMapping(InputMapping* mapping);
+
         PlayState getPlayState() const noexcept
         {
             return mPlayState;
@@ -253,13 +292,18 @@ namespace hyp
         std::vector<Collider*> overlapSphere(double3 center, float radius, const SceneQueryParams& params = {}) const;
 
     private:
+        void executeComponentUnregister(Component* component, bool callEndPlay);
         void dispatchOverlapEvents(std::span<const PhysicsOverlapEvent> events);
 
-        HString makeUniqueName(HString name);
+        void applyInputMapping();
+
+        void releaseInputMapping();
+
+        HString makeUniqueName(HString name, Entity* entity);
+
+        void releaseName(const Entity* entity);
 
         HString makeUniqueFolderName(HString name) const;
-
-        Folder* findFolderMutable(HString name) noexcept;
 
         // 找到存放 Folder 名字的那个列表: parentName 为空是 mRootFolders, 否则是父 Folder 的
         // childFolders。父 Folder 必须存在
@@ -272,22 +316,24 @@ namespace hyp
         void unfileEntity(const Entity* entity);
 
         // finalizeLoad() 里清洗存盘数据并重建 mFolderOfEntity, 不假设文件一定是干净的
-        void sanitizeFolders();
+        void normalizeFolders();
 
         void processPending();
 
         void tickComponentGroup(TickGroup group, float deltaTime);
+
+        void fixedTickComponents(float fixedDeltaTime);
 
         void createSceneProxy(SceneProxyHandle handle);
 
         void destroySceneProxy(SceneProxyHandle handle);
 
     private:
-        std::vector<TRef<Entity>> mEntities;
+        std::vector<Entity*> mEntities;
         // findEntity() 按 guid 查的热路径——mEntities 本身还是权威的所有权列表(Entity 的
-        // 生命周期靠它的 TRef 管), 这份只是配合它维护的一份查找加速索引, 不单独持有引用。
+        // 这份只是配合它维护的一份查找加速索引，不单独持有引用。
         std::unordered_map<Guid, Entity*> mEntityByGuid;
-        std::unordered_set<HString> mExistingNames;
+        std::unordered_map<HString, Entity*> mEntityByName;
 
         std::vector<Folder> mFolders;
         std::vector<HString> mRootFolders;
@@ -298,26 +344,33 @@ namespace hyp
         // 调用一起维护, 不是组件一加进 Entity 就有。
         std::unordered_map<Guid, Component*> mComponentByGuid;
 
-        using Components = std::vector<TRef<Component>>;
+        using Components = std::vector<Component*>;
         static constexpr size_t kTickGroupCount = static_cast<size_t>(TickGroup::Count);
         Components mComponentTickGroups[kTickGroupCount];
 
+        // 真实帧时间先攒进这里, 攒够一个固定步长就跑一个子步。
+        float mFixedAccumulator = 0.0f;
+
         std::vector<Component*> mPendingRegisterComponents;
         std::vector<Component*> mPendingUnregisterComponents;
-        std::vector<TRef<Entity>> mPendingDestroyEntities;
+        std::vector<Component*> mRetiringComponents;
+        std::vector<Entity*> mPendingDestroyEntities;
+        uint32_t mChangeVersion = 0;
+
+        ScriptSystem mScriptSystem;
 
         struct TransformDependency
         {
-            Transform* transform;
+            Transform* transform = nullptr;
             uint32_t cachedVersion;
             ITransformListener* listener;
 
             inline void notifyIfUpdated()
             {
-                if (transform->getVersion() != cachedVersion)
+                if (transform->getChangeVersion() != cachedVersion)
                 {
                     listener->onTransformUpdate(*transform);
-                    cachedVersion = transform->getVersion();
+                    cachedVersion = transform->getChangeVersion();
                 }
             }
         };
@@ -327,7 +380,10 @@ namespace hyp
 
         SceneProxyHandle mProxyHandle;
 
-        PlayState mPlayState = PlayState::Stoped;
+        InputMapping* mInputMapping = nullptr;
+        bool mInputMappingApplied = false;
+
+        PlayState mPlayState = PlayState::Stopped;
         bool mStepRequested = false;
         bool mLumenEnabled = false;
         SceneVisualizeMode mSceneVisualizeMode = SceneVisualizeMode::None;
@@ -336,6 +392,6 @@ namespace hyp
         std::shared_ptr<PhysicsScene> mPhysicsScene;
     };
 
-    template <> Type* Reflection::createType<Scene::Folder>();
-    template <> Type* Reflection::createType<Scene>();
+    template <> HYP_API Type* Reflection::createType<Scene::Folder>();
+    template <> HYP_API Type* Reflection::createType<Scene>();
 }

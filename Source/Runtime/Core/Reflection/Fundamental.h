@@ -1,9 +1,10 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Type.h"
 namespace hyp
 {
     class Reflection;
-    class Fundamental : public Type
+    class HYP_TYPE_API Fundamental : public Type
     {
     protected:
         Fundamental(HString name, size_t size) :

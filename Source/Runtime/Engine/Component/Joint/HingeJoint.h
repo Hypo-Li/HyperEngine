@@ -1,10 +1,11 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Joint.h"
 
 namespace hyp
 {
     // 对应 JPH::HingeConstraint——两个 Body 只留一根轴的相对转动自由度, 见门/轮子。
-    class HingeJoint : public Joint
+    class HYP_API HingeJoint : public Joint
     {
         REFLECT_CLASS(HingeJoint)
     public:
@@ -63,10 +64,7 @@ namespace hyp
         }
 
     protected:
-        ConstraintDesc getConstraintDesc() const override
-        {
-            return HingeConstraintDesc{ mAnchor, mConnectedAnchor, mAxis, glm::radians(mMinAngle), glm::radians(mMaxAngle) };
-        }
+        ConstraintDesc getConstraintDesc() const override;
 
     private:
         float3 mAnchor = float3(0.0f);
@@ -76,5 +74,5 @@ namespace hyp
         float mMaxAngle = 180.0f;
     };
 
-    template <> Type* Reflection::createType<HingeJoint>();
+    template <> HYP_API Type* Reflection::createType<HingeJoint>();
 }

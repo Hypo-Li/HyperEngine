@@ -49,7 +49,8 @@ namespace hyp
         static void beginFrame();
 
         // 本帧内多次调用按位或累加, beginFrame() 清零, 所以每帧都要重新声明。
-        static void setGameInputActive(bool mouse, bool keyboard);
+        // gameViewportActive 时, 只有 mouse 为 true 才把鼠标事件交给游戏。
+        static void setGameInputActive(bool mouse, bool keyboard, bool gameViewportActive);
 
         // 逻辑线程: Render() 并把结果 swap 进内部按帧轮转的持久 snapshot。返回的指针
         // 指向那个 snapshot 内部持久持有的 ImDrawData, 生命周期由 ImGuiFrontend 保证
@@ -66,7 +67,7 @@ namespace hyp
         // 自己再查一遍窗口。
         static float getDpiScale() noexcept;
 
-        // init() 里额外装的等宽字体(ImGui 内置默认字体, 不依赖任何外部 ttf 资源)——目前
+        // init() 里额外装的等宽字体(Resource/CascadiaMono-Regular.otf)——目前
         // 唯一的用途是代码编辑器(TextEditor 按等宽字体假设做列对齐), 不是 UI 正文字体
         // (Roboto)的替代品, 需要的地方自己 PushFont(getMonospaceFont())/PopFont()。
         static ImFont* getMonospaceFont() noexcept;

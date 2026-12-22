@@ -9,11 +9,41 @@ namespace hyp
 {
     REGISTER_CLASS(MaterialFunctionLibrary)
 
-    MaterialFunctionLibrary::~MaterialFunctionLibrary()
+    MaterialFunctionLibrary::~MaterialFunctionLibrary() = default;
+
+    void MaterialFunctionLibrary::preDestroy()
     {
-        assert(mDependentLibraries.empty() && mDependentTemplates.empty());
-        for (const TRef<MaterialFunctionLibrary>& imported : mImportedLibraries)
-            imported.get()->unregisterDependent(this);
+        for (MaterialFunctionLibrary* library : mDependentLibraries)
+            if (library)
+                std::erase_if(library->mImportedLibraries, [this](const auto& imported) { return imported == this; });
+        mDependentLibraries.clear();
+        for (MaterialTemplate* materialTemplate : mDependentTemplates)
+            if (materialTemplate)
+                std::erase_if(materialTemplate->mMaterialFunctionLibraries, [this](const auto& imported) { return imported == this; });
+        mDependentTemplates.clear();
+        for (MaterialFunctionLibrary* const& imported : mImportedLibraries)
+            if (imported) imported->unregisterDependent(this);
+        mImportedLibraries.clear();
+        Object::preDestroy();
+    }
+
+    void MaterialFunctionLibrary::finalizeLoad()
+    {
+        registerToImportedLibraries();
+    }
+
+    void MaterialFunctionLibrary::finalizeCopy()
+    {
+        registerToImportedLibraries();
+    }
+
+    void MaterialFunctionLibrary::registerToImportedLibraries()
+    {
+        for (MaterialFunctionLibrary* const& imported : mImportedLibraries)
+        {
+            if (imported)
+                imported->registerDependent(this);
+        }
     }
 
     void MaterialFunctionLibrary::setLibrarySource(std::string librarySource) noexcept
@@ -65,8 +95,8 @@ namespace hyp
                 return true;
             if (!visited.insert(current).second)
                 continue;
-            for (const TRef<MaterialFunctionLibrary>& imported : current->mImportedLibraries)
-                pending.push_back(imported.get());
+            for (MaterialFunctionLibrary* const& imported : current->mImportedLibraries)
+                pending.push_back(imported);
         }
         return false;
     }
@@ -99,7 +129,7 @@ namespace hyp
         mDependentTemplates.erase(std::remove(mDependentTemplates.begin(), mDependentTemplates.end(), materialTemplate), mDependentTemplates.end());
     }
 
-    std::string resolveMaterialFunctionLibrarySources(std::span<const TRef<MaterialFunctionLibrary>> roots)
+    std::string resolveMaterialFunctionLibrarySources(std::span<MaterialFunctionLibrary* const> roots)
     {
         std::vector<MaterialFunctionLibrary*> ordered;
         std::unordered_set<MaterialFunctionLibrary*> visited;
@@ -108,13 +138,13 @@ namespace hyp
         {
             if (!library || !visited.insert(library).second)
                 return;
-            for (const TRef<MaterialFunctionLibrary>& imported : library->getImportedLibraries())
-                visit(imported.get());
+            for (MaterialFunctionLibrary* const& imported : library->getImportedLibraries())
+                visit(imported);
             ordered.push_back(library);
         };
 
-        for (const TRef<MaterialFunctionLibrary>& root : roots)
-            visit(root.get());
+        for (MaterialFunctionLibrary* const& root : roots)
+            visit(root);
 
         std::string result;
         for (MaterialFunctionLibrary* library : ordered)

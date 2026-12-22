@@ -36,9 +36,12 @@ endif()
 # 目前只有涉及 wave/subgroup 操作的 shader(如 RadixSort)在怀疑 -O3 触发编译器 bug 时才需要单独调低。
 # DEFINES 可选,每一项以 -D NAME=VALUE 传给 slangc,用来从同一份 .slang 在构建期实例化出不同变体。
 function(add_pass_shader TARGET_NAME SHADER_NAME INPUT_SLANG)
-    cmake_parse_arguments(ARG "" "SPIRV_OPT_LEVEL" "DEFINES" ${ARGN})
+    cmake_parse_arguments(ARG "SKIP_WGSL" "SPIRV_OPT_LEVEL" "DEFINES" ${ARGN})
     set(OUTPUT_HEADER "${CMAKE_BINARY_DIR}/GeneratedShaders/$<CONFIG>/${SHADER_NAME}.generated.h")
     set(EXTRA_DEFINES "")
+    if(ARG_SKIP_WGSL)
+        list(APPEND EXTRA_DEFINES "-DSKIP_WGSL=1")
+    endif()
     if(DEFINED ARG_SPIRV_OPT_LEVEL)
         list(APPEND EXTRA_DEFINES "-DSPIRV_OPT_LEVEL=${ARG_SPIRV_OPT_LEVEL}")
     endif()

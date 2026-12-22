@@ -22,6 +22,19 @@
 #include "TextEditor.h"
 
 
+// CJK glyphs come from cjkFont, so their baseline is aligned using the ascent difference between the two fonts
+static void renderGlyph(ImDrawList* drawList, ImFont* font, float fontSize, ImFont* cjkFont, const ImVec2& position, ImU32 color, ImWchar codepoint) {
+	if (cjkFont && TextEditor::CodePoint::isEastAsian(codepoint)) {
+		auto cjkFontSize = cjkFont->LegacySize;
+		auto baselineShift = font->GetFontBaked(fontSize)->Ascent - cjkFont->GetFontBaked(cjkFontSize)->Ascent;
+		cjkFont->RenderChar(drawList, cjkFontSize, position + ImVec2(0.0f, baselineShift), color, codepoint);
+
+	} else {
+		font->RenderChar(drawList, fontSize, position, color, codepoint);
+	}
+}
+
+
 //
 //	TextEditor::TextEditor
 //
@@ -446,7 +459,13 @@ void TextEditor::renderMatchingBracketLines() {
 
 		// render bracket pair lines
 		for (auto bracket = bracketeer.begin(); bracket < bracketeer.end(); bracket++) {
-			if (bracket->visible && bracket->end.line - bracket->start.line > 1) {
+			// A pair nested in a folded block keeps its document positions, but those
+			// positions have no corresponding visible TypeSetter row. Do not map them
+			// to visual coordinates until their containing block is unfolded.
+			const bool endpointsVisible =
+				document[bracket->start.line].foldingState != FoldingState::hidden &&
+				document[bracket->end.line].foldingState != FoldingState::hidden;
+			if (bracket->visible && endpointsVisible && bracket->end.line - bracket->start.line > 1) {
 				auto column = std::min(docPos2VisPos(bracket->start).column, docPos2VisPos(bracket->end).column);
 
 				for (size_t i = bracket->start.line + 1; i < bracket->end.line; i++) {
@@ -537,7 +556,7 @@ void TextEditor::renderText() {
 			} else {
 				if (column >= firstRenderableColumn) {
 					auto color = semanticColorAt(DocPos(typeSetter[i].line, glyphIndex), glyph.color);
-					font->RenderChar(drawList, fontSize, glyphPos, palette.get(color), codepoint);
+					renderGlyph(drawList, font, fontSize, cjkFont, glyphPos, palette.get(color), codepoint);
 				}
 
 				column += CodePoint::isEastAsian(codepoint) ? 2 : 1;
@@ -898,6 +917,20 @@ void TextEditor::renderScrollbarMiniMap() {
 				}
 			}
 
+			// render squiggle locations on top so diagnostics stay visible over selections and markers
+			if (squiggles.size()) {
+				auto minHeight = 2.0f * ImGui::GetStyle().FontScaleDpi;
+
+				for (auto& squiggle : squiggles) {
+					if (squiggle.start.line >= document.size() || squiggle.start.index > document[squiggle.start.line].size()) {
+						continue;
+					}
+
+					auto ly = std::round(rect.Min.y + docPos2VisPos(squiggle.start).row * rowHeight);
+					drawList->AddRectFilled(ImVec2(left, ly), ImVec2(right, ly + std::max(rowHeight, minHeight)), squiggle.color);
+				}
+			}
+
 			drawList->PopClipRect();
 		}
 	}
@@ -978,22 +1011,6 @@ void TextEditor::renderPopups() {
 		ImGui::EndPopup();
 	}
 
-	if (ImGui::IsPopupOpen("TextHoverPopup")) {
-		ImGui::SetNextWindowPos(popUpWindowPos, ImGuiCond_Always, ImVec2(0.0f, 1.0f));
-
-		if (ImGui::BeginPopup("TextHoverPopup", ImGuiWindowFlags_NoFocusOnAppearing)) {
-			if (textHoverCallback) {
-				ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
-				textHoverCallback(popupData);
-
-			} else {
-				ImGui::CloseCurrentPopup();
-			}
-
-			ImGui::EndPopup();
-		}
-	}
-
 	// render autocomplete popup
 	if (autocomplete.render(document, cursors, typeSetter, config.language, textLeftOffset, glyphSize)) {
 		// user picked a suggestion so insert it
@@ -1001,6 +1018,16 @@ void TextEditor::renderPopups() {
 		auto end = document.findWordEnd(start, true);
 		auto replacement = autocomplete.getReplacement();
 		replaceSectionText(start, end, replacement);
+	}
+
+	// render text hover tooltip (separate window subsystem from popups, so it coexists with
+	// the autocomplete popup instead of evicting it from the current popup level)
+	if (textHoverActive && textHoverCallback && (!textHoverFilter || textHoverFilter(popupData))) {
+		ImGui::SetNextWindowPos(popUpWindowPos, ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+		ImGui::BeginTooltip();
+		ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+		textHoverCallback(popupData);
+		ImGui::EndTooltip();
 	}
 }
 
@@ -1241,6 +1268,8 @@ void TextEditor::handleKeyboardInputs() {
 //
 
 void TextEditor::handleMouseInteractions() {
+	textHoverActive = false;
+
 	auto io = ImGui::GetIO();
 	auto mousePos = ImGui::GetMousePos() - cursorScreenPos;
 	auto absoluteMousePos = ImGui::GetMousePos() - ImGui::GetWindowPos();
@@ -1492,7 +1521,7 @@ void TextEditor::handleMouseInteractions() {
 			}
 
 		} else if (textHoverCallback && IsMousePosOverGlyph(ImGui::GetMousePos())) {
-			// capture position for text hover popup
+			// capture position for the text hover tooltip
 			popupDocPos = document.findWordStart(glyphPos, true);
 			auto vizPos = docPos2VisPos(popupDocPos);
 
@@ -1500,10 +1529,7 @@ void TextEditor::handleMouseInteractions() {
 				vizPos.column * glyphSize.x + textLeftOffset + cursorScreenPos.x,
 				vizPos.row * glyphSize.y + cursorScreenPos.y);
 
-			// only open popup if required
-			if (!ImGui::IsPopupOpen("TextHoverPopup")) {
-				ImGui::OpenPopup("TextHoverPopup");
-			}
+			textHoverActive = true;
 		}
 
 		// update cursors and reset vertical navigation if any button was pressed
@@ -8240,7 +8266,7 @@ void TextEditor::AutoComplete::cancel() {
 //	renderSuggestion
 //
 
-static bool renderSuggestion(const std::string_view& suggestion, const std::string_view& searchTerm, float width, bool selected, bool& hovered) {
+static bool renderSuggestion(const std::string_view& suggestion, const std::string_view& searchTerm, ImFont* cjkFont, float width, bool selected, bool& hovered) {
 	// custom widget to render an autocomplete suggestion in the style of Visual Studio Code
 	auto glyphPos = ImGui::GetCursorScreenPos();
 	auto size = ImVec2(width, ImGui::GetFrameHeightWithSpacing());
@@ -8283,7 +8309,7 @@ static bool renderSuggestion(const std::string_view& suggestion, const std::stri
 		}
 
 		// render the glyph
-		font->RenderChar(drawList, fontSize, glyphPos, color, codepoint);
+		renderGlyph(drawList, font, fontSize, cjkFont, glyphPos, color, codepoint);
 		glyphPos.x += glyphWidth;
 	}
 
@@ -8398,6 +8424,11 @@ bool TextEditor::AutoComplete::render(Document& document, Cursors& cursors, Type
 		ImGuiWindowFlags_NoNav;
 
 	if (ImGui::BeginPopup("AutoCompleteContextMenu", flags)) {
+		// Only changes made by the keyboard below should move the scroll position; hover
+		// selection happens on a row that is already visible. Comparing once here keeps the
+		// wheel free of any per-frame scroll target.
+		const size_t selectionBefore = currentSelection;
+
 		if (ImGui::IsWindowAppearing()) {
 			ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
 		}
@@ -8440,6 +8471,16 @@ bool TextEditor::AutoComplete::render(Document& document, Cursors& cursors, Type
 					result = true;
 				}
 
+				// the list was replaced (typing filtered it): start from the top again
+				if (scrollToTop) {
+					ImGui::SetScrollY(0.0f);
+					scrollToTop = false;
+				}
+
+				// keyboard navigation is the only thing that should move the scroll position;
+				// hover selection happens on a row that is already visible.
+				const bool scrollToSelected = currentSelection != selectionBefore;
+
 				// only let hovering move the selection when the mouse actually moved this frame —
 				// otherwise a stationary mouse left resting over some row would fight with
 				// keyboard arrow-key navigation, snapping the selection back every frame.
@@ -8450,16 +8491,15 @@ bool TextEditor::AutoComplete::render(Document& document, Cursors& cursors, Type
 					// ensure unique ID
 					ImGui::PushID(static_cast<int>(i));
 
-					// scroll list to selected item (if required)
 					auto selected = i == currentSelection;
 
-					if (selected) {
+					if (selected && scrollToSelected) {
 						ImGui::SetScrollHereY(1.0f);
 					}
 
 					auto hovered = false;
 
-					if (renderSuggestion(state.suggestions[i].c_str(), state.searchTerm, ImGui::GetContentRegionAvail().x, selected, hovered)) {
+					if (renderSuggestion(state.suggestions[i].c_str(), state.searchTerm, cjkFont, ImGui::GetContentRegionAvail().x, selected, hovered)) {
 						// user clicked on a suggestion, use it
 						currentSelection = i;
 						requestDeactivation = true;
@@ -8496,6 +8536,7 @@ bool TextEditor::AutoComplete::render(Document& document, Cursors& cursors, Type
 void TextEditor::AutoComplete::setSuggestions(const std::vector<std::string>& suggestions) {
 	state.suggestions = suggestions;
 	currentSelection = 0;
+	scrollToTop = true;
 }
 
 
@@ -8571,6 +8612,7 @@ void TextEditor::AutoComplete::refreshSuggestions() {
 	}
 
 	currentSelection = 0;
+	scrollToTop = true;
 }
 
 
@@ -12003,16 +12045,23 @@ const TextEditor::Language* TextEditor::Language::Cs() {
 		language.stringEscape = '\\';
 
 		static const char* const keywords[] = {
-			"abstract", "as", "base", "bool", "break", "byte", "case", "catch", "char", "checked", "class", "const", "continue",
-			"decimal", "default", "delegate", "do", "double", "else", "enum", "event", "explicit", "extern", "false", "finally",
-			"fixed", "float", "for", "foreach", "goto", "if", "implicit", "in", "in (generic modifier)", "int", "interface",
-			"internal", "is", "lock", "long", "namespace", "new", "null", "object", "operator", "out", "override", "params",
-			"private", "protected", "public", "readonly", "ref", "return", "sbyte", "sealed", "short", "sizeof", "stackalloc",
-			"static", "string", "struct", "switch", "this", "throw", "true", "try", "typeof", "uint", "ulong", "unchecked",
-			"unsafe", "ushort", "using", "using static", "void", "volatile", "while"
+			"as", "base", "break", "case", "catch", "checked", "continue", "default", "do", "else", "event", "false",
+			"finally", "fixed", "for", "foreach", "goto", "if", "implicit", "in", "in (generic modifier)", "is", "lock",
+			"new", "null", "operator", "out", "params", "ref", "return", "sizeof", "stackalloc", "switch", "this",
+			"throw", "true", "try", "typeof", "unchecked", "using", "using static", "while"
+		};
+
+		// Keep C# aligned with the Slang/HLSL editor: built-in types and declaration/storage
+		// modifiers are declarations (blue), while control and expression keywords stay keywords.
+		static const char* const declarations[] = {
+			"abstract", "bool", "byte", "char", "class", "const", "decimal", "delegate", "double", "enum", "explicit",
+			"extern", "float", "int", "interface", "internal", "long", "namespace", "object", "override", "private",
+			"protected", "public", "readonly", "sbyte", "sealed", "short", "static", "string", "struct", "uint", "ulong",
+			"unsafe", "ushort", "virtual", "void", "volatile"
 		};
 
 		for (auto& keyword : keywords) { language.keywords.insert(keyword); }
+		for (auto& declaration : declarations) { language.declarations.insert(declaration); }
 
 		language.isPunctuation = isCStylePunctuation;
 		language.getIdentifier = getCStyleIdentifier;

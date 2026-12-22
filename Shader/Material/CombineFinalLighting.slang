@@ -20,7 +20,7 @@ Texture2D<float4> DirectLightingAtlas;
 [[vk::binding(3, 2)]]
 Texture2D<float4> IndirectLightingAtlas;
 
-// 跟 hyp::SurfaceCacheAtlas::mFinalLightingAtlas 的 B10G11R11_UFLOAT_PACK32 对应
+// 跟 hyp::SurfaceCacheAtlas::mFinalLightingAtlas 的 RG11B10_UFLOAT 对应
 [[vk::binding(4, 2)]]
 [format("r11f_g11f_b10f")]
 RWTexture2D<float4> FinalLightingAtlas;

@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Type.h"
 
 #include <vector>
@@ -6,7 +7,7 @@
 
 namespace hyp
 {
-    class Enumeration : public Type
+    class HYP_API Enumeration : public Type
     {
     public:
         virtual void setValue(void* instance, uint64_t value) const = 0;

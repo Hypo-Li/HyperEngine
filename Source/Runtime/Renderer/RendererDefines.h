@@ -1,5 +1,7 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <cstdint>
+#include <Core/Reflection/Reflection.h>
 
 namespace hyp
 {
@@ -47,6 +49,9 @@ namespace hyp
         ScreenProbeIrradiance = 19,
         // 探针标记按 BRDF PDF(M7.1, ScreenProbeImportanceSamplingPass)在固定方向上的取值染色灰度
         ScreenProbeBRDFPDF = 20,
+        VirtualGeometryMeshlet = 21,
+        VirtualGeometryTriangle = 22,
+        VirtualGeometryLodError = 23,
     };
 
     enum class ProjectionType
@@ -55,13 +60,7 @@ namespace hyp
         Orthographic,
     };
 
-    /*template <> Type* Reflection::createType<ProjectionType>()
-    {
-        auto e = new TEnumeration<ProjectionType>("ProjectionType");
-        e->addValue("Perspective", ProjectionType::Perspective);
-        e->addValue("Orthographic", ProjectionType::Orthographic);
-        return e;
-    }*/
+    template <> HYP_API Type* Reflection::createType<ProjectionType>();
 
     enum class ProjectionAxis
     {
@@ -69,12 +68,14 @@ namespace hyp
         Vertical,
     };
 
-    /*template <> Type* Reflection::createType<ProjectionAxis>()
+    template <> HYP_API Type* Reflection::createType<ProjectionAxis>();
+
+    enum class Mobility
     {
-        auto e = new TEnumeration<ProjectionAxis>("ProjectionAxis");
-        e->addValue("Horizontal", ProjectionAxis::Horizontal);
-        e->addValue("Vertical", ProjectionAxis::Vertical);
-        return e;
-    }*/
+        Static,
+        Dynamic,
+    };
+
+    template <> HYP_API Type* Reflection::createType<Mobility>();
 
 }

@@ -1,17 +1,19 @@
 #include "ThumbnailProvider.h"
+#include "TextureThumbnailGenerator.h"
+#include "MeshThumbnailGenerator.h"
+#include "MaterialThumbnailGenerator.h"
 
 #include <Core/Asset/Asset.h>
+#include <Core/Asset/AssetManager.h>
 #include <Core/Common/Hash.h>
 #include <Core/Math/Math.h>
 #include <Engine/Config.h>
 #include <Engine/Context.h>
-#include <Engine/Texture/Texture2D.h>
-#include <Engine/Texture/TextureCube.h>
 
 #include <RenderBase/FrameContext.h>
-#include <RenderBase/ProxyManager.h>
+#include <RenderBase/Proxy/ProxyManager.h>
 #include <RenderBase/RenderFrontend.h>
-#include <RenderBase/TextureProxy.h>
+#include <RenderBase/Proxy/TextureProxy.h>
 
 #include <TextureUtility/Mipmap.h>
 
@@ -30,221 +32,14 @@ namespace hyp::ed
 {
     namespace
     {
-        constexpr uint32_t kMaxThumbnailEdge = 128;
-        constexpr uint32_t kCubeThumbnailWidth = 128;
-        constexpr uint32_t kCubeThumbnailHeight = 64;
-        constexpr int kMaxThumbnailsPerFrame = 4;
+        constexpr int kMaxNewRequestsPerFrame = 1;
+        constexpr size_t kMaxPendingThumbnails = 16;
 
         constexpr uint32_t log2Floor(uint32_t v) { uint32_t r = 0; while (v >>= 1) ++r; return r; }
-        constexpr uint32_t kThumbnailMipLevels = log2Floor(kMaxThumbnailEdge) + 1;
+        constexpr uint32_t kThumbnailMipLevels = log2Floor(kThumbnailSize) + 1;
         // ImGui 后端的 Vulkan 描述符池现在是 1024(见 ImGuiBackend.cpp), 这里留出一半余量
         // 给 SceneView 视口/TextureEditor 预览这些别的 ImGui 纹理注册。
         constexpr size_t kMaxGpuThumbnails = 512;
-
-        // 缩略图是给人看的展示图, 不是给 shader 采样的数据贴图——不管源纹理自己是不是 sRGB
-        // (法线贴图/粗糙度这类"数据贴图"通常不是), 输出恒定按 sRGB 曲线编码, 因为
-        // uploadThumbnail() 建 GPU 纹理时也恒定按 isSRGB=true 处理。源纹理的 isSRGB 只影响
-        // 上面解码那一步(必须按真实编码方式解读原始字节, 重采样才能在正确的线性空间做)。
-        template <typename DecodedType>
-        void encodeLinearToRGBA8(const DecodedType& v, uint8_t* out)
-        {
-            auto encodeColorChannel = [](float c) -> uint8_t
-            {
-                return ColorSpace::linearToSrgb(c);
-            };
-            auto encodeLinearChannel = [](float c) -> uint8_t
-            {
-                return static_cast<uint8_t>(std::clamp(c, 0.0f, 1.0f) * 255.0f + 0.5f);
-            };
-
-            if constexpr (std::is_same_v<DecodedType, float>)
-            {
-                uint8_t gray = encodeColorChannel(v);
-                out[0] = gray; out[1] = gray; out[2] = gray; out[3] = 255;
-            }
-            else if constexpr (std::is_same_v<DecodedType, float2>)
-            {
-                out[0] = encodeColorChannel(v.x); out[1] = encodeColorChannel(v.y); out[2] = 0; out[3] = 255;
-            }
-            else if constexpr (std::is_same_v<DecodedType, float3>)
-            {
-                out[0] = encodeColorChannel(v.x); out[1] = encodeColorChannel(v.y); out[2] = encodeColorChannel(v.z); out[3] = 255;
-            }
-            else
-            {
-                out[0] = encodeColorChannel(v.x); out[1] = encodeColorChannel(v.y); out[2] = encodeColorChannel(v.z);
-                out[3] = encodeLinearChannel(v.w);
-            }
-        }
-
-        // 复用 ITextureUtility 生成 mip 链时用的同一套 resampleImage2D(线性空间滤波、sRGB
-        // 感知), 只是目标尺寸是任意值(等比缩放到最长边 kMaxThumbnailEdge), 不是逐级减半
-        template <PixelFormat F, bool IsSRGB>
-        void resizeToRGBA8Impl(std::span<const uint8_t> srcBytes, uint32_t srcWidth, uint32_t srcHeight, uint32_t dstWidth, uint32_t dstHeight, std::vector<uint8_t>& outRgba8)
-        {
-            using Traits = PixelFormatTraits<F, IsSRGB>;
-            using T = typename Traits::Type;
-            auto decode = Traits::getDecode();
-            using DecodedType = decltype(decode(std::declval<T>()));
-
-            std::span<const T> typedSrc(reinterpret_cast<const T*>(srcBytes.data()), srcBytes.size() / sizeof(T));
-
-            std::vector<DecodedType> decoded(typedSrc.size());
-            for (size_t i = 0; i < typedSrc.size(); ++i)
-                decoded[i] = decode(typedSrc[i]);
-
-            std::vector<DecodedType> resized(static_cast<size_t>(dstWidth) * dstHeight);
-            resampleImage2D<DecodedType>(
-                std::span<const DecodedType>(decoded.data(), decoded.size()), srcWidth, srcHeight,
-                std::span<DecodedType>(resized.data(), resized.size()), dstWidth, dstHeight,
-                MipmapFilter::Box
-            );
-
-            outRgba8.resize(static_cast<size_t>(dstWidth) * dstHeight * 4);
-            for (size_t i = 0; i < resized.size(); ++i)
-                encodeLinearToRGBA8(resized[i], outRgba8.data() + i * 4);
-        }
-
-        // 只支持 8-bit UNORM 格式——16-bit/float(HDR)源需要额外的色调映射决策, 暂不支持,
-        // 调用方回退默认占位图
-        bool resizeSourcePixelsToRGBA8(PixelFormat format, bool isSRGB, std::span<const uint8_t> src, uint32_t srcWidth, uint32_t srcHeight, uint32_t dstWidth, uint32_t dstHeight, std::vector<uint8_t>& outRgba8)
-        {
-            switch (format)
-            {
-            case PixelFormat::R8_UNORM:
-                isSRGB ? resizeToRGBA8Impl<PixelFormat::R8_UNORM, true>(src, srcWidth, srcHeight, dstWidth, dstHeight, outRgba8)
-                       : resizeToRGBA8Impl<PixelFormat::R8_UNORM, false>(src, srcWidth, srcHeight, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::RG8_UNORM:
-                isSRGB ? resizeToRGBA8Impl<PixelFormat::RG8_UNORM, true>(src, srcWidth, srcHeight, dstWidth, dstHeight, outRgba8)
-                       : resizeToRGBA8Impl<PixelFormat::RG8_UNORM, false>(src, srcWidth, srcHeight, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::RGB8_UNORM:
-                isSRGB ? resizeToRGBA8Impl<PixelFormat::RGB8_UNORM, true>(src, srcWidth, srcHeight, dstWidth, dstHeight, outRgba8)
-                       : resizeToRGBA8Impl<PixelFormat::RGB8_UNORM, false>(src, srcWidth, srcHeight, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::RGBA8_UNORM:
-                isSRGB ? resizeToRGBA8Impl<PixelFormat::RGBA8_UNORM, true>(src, srcWidth, srcHeight, dstWidth, dstHeight, outRgba8)
-                       : resizeToRGBA8Impl<PixelFormat::RGBA8_UNORM, false>(src, srcWidth, srcHeight, dstWidth, dstHeight, outRgba8);
-                return true;
-            default:
-                return false;
-            }
-        }
-
-        // dirToEquirectUV()(TextureCube.cpp)的精确代数逆——phi/theta 的标准球坐标定义,
-        // 代入验证过 dirToEquirectUV(equirectUVToDirection(u,v)) == (u,v)。用来把等距柱状图
-        // 目标像素的 uv 转回方向, 再交给 cubeGetAddressFor() 找立方体上对应的面+uv。
-        float3 equirectUVToDirection(float u, float v)
-        {
-            float phi = u * 2.0f * Math::PI - Math::PI;
-            float theta = v * Math::PI;
-            float sinTheta = std::sin(theta);
-            return float3(sinTheta * std::cos(phi), sinTheta * std::sin(phi), std::cos(theta));
-        }
-
-        template <PixelFormat F, bool IsSRGB>
-        void resizeCubeToEquirectRGBA8(std::span<const uint8_t> srcBytes, uint32_t faceEdge, uint32_t dstWidth, uint32_t dstHeight, std::vector<uint8_t>& outRgba8)
-        {
-            using Traits = PixelFormatTraits<F, IsSRGB>;
-            using T = typename Traits::Type;
-            auto decode = Traits::getDecode();
-            using DecodedType = decltype(decode(std::declval<T>()));
-
-            std::span<const T> typedSrc(reinterpret_cast<const T*>(srcBytes.data()), srcBytes.size() / sizeof(T));
-
-            std::vector<DecodedType> decoded(typedSrc.size());
-            for (size_t i = 0; i < typedSrc.size(); ++i)
-                decoded[i] = decode(typedSrc[i]);
-
-            size_t faceSize = static_cast<size_t>(faceEdge) * faceEdge;
-            std::array<std::span<const DecodedType>, 6> faceSpans;
-            for (size_t face = 0; face < 6; ++face)
-                faceSpans[face] = std::span<const DecodedType>(decoded.data() + face * faceSize, faceSize);
-
-            outRgba8.resize(static_cast<size_t>(dstWidth) * dstHeight * 4);
-            for (uint32_t y = 0; y < dstHeight; ++y)
-            {
-                for (uint32_t x = 0; x < dstWidth; ++x)
-                {
-                    float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(dstWidth);
-                    float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(dstHeight);
-                    float3 dir = equirectUVToDirection(u, v);
-                    DecodedType sample = sampleCubemap<DecodedType>(faceSpans, faceEdge, dir);
-                    // float 格式(HDR 数据)解码结果可能超过 1.0——encodeLinearToRGBA8() 内部的
-                    // ColorSpace::linearToSrgb() 会先 clamp 到 [0,1] 再编码, 超出部分直接裁到
-                    // 纯白, 缩略图不需要额外做 tonemap。
-                    encodeLinearToRGBA8(sample, outRgba8.data() + (static_cast<size_t>(y) * dstWidth + x) * 4);
-                }
-            }
-        }
-
-        // TextureCube 是否是 HDR 数据完全由 PixelFormat 决定, 不是所有 TextureCube 都是——
-        // 这里同时支持 8-bit UNORM 和 float 格式(这个项目里 TextureCubeImportDialog.cpp
-        // 目前用的是 RGB16_SFLOAT)。float 格式在 PixelFormatTraits 里只有 isSRGB=false
-        // 这一个特化, 不需要(也不能)按 isSRGB 分支。
-        bool resizeCubeSourcePixelsToEquirectRGBA8(PixelFormat format, bool isSRGB, std::span<const uint8_t> src, uint32_t faceEdge, uint32_t dstWidth, uint32_t dstHeight, std::vector<uint8_t>& outRgba8)
-        {
-            switch (format)
-            {
-            case PixelFormat::R8_UNORM:
-                isSRGB ? resizeCubeToEquirectRGBA8<PixelFormat::R8_UNORM, true>(src, faceEdge, dstWidth, dstHeight, outRgba8)
-                       : resizeCubeToEquirectRGBA8<PixelFormat::R8_UNORM, false>(src, faceEdge, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::RG8_UNORM:
-                isSRGB ? resizeCubeToEquirectRGBA8<PixelFormat::RG8_UNORM, true>(src, faceEdge, dstWidth, dstHeight, outRgba8)
-                       : resizeCubeToEquirectRGBA8<PixelFormat::RG8_UNORM, false>(src, faceEdge, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::RGB8_UNORM:
-                isSRGB ? resizeCubeToEquirectRGBA8<PixelFormat::RGB8_UNORM, true>(src, faceEdge, dstWidth, dstHeight, outRgba8)
-                       : resizeCubeToEquirectRGBA8<PixelFormat::RGB8_UNORM, false>(src, faceEdge, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::RGBA8_UNORM:
-                isSRGB ? resizeCubeToEquirectRGBA8<PixelFormat::RGBA8_UNORM, true>(src, faceEdge, dstWidth, dstHeight, outRgba8)
-                       : resizeCubeToEquirectRGBA8<PixelFormat::RGBA8_UNORM, false>(src, faceEdge, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::R16_SFLOAT:
-                resizeCubeToEquirectRGBA8<PixelFormat::R16_SFLOAT, false>(src, faceEdge, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::RG16_SFLOAT:
-                resizeCubeToEquirectRGBA8<PixelFormat::RG16_SFLOAT, false>(src, faceEdge, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::RGB16_SFLOAT:
-                resizeCubeToEquirectRGBA8<PixelFormat::RGB16_SFLOAT, false>(src, faceEdge, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::RGBA16_SFLOAT:
-                resizeCubeToEquirectRGBA8<PixelFormat::RGBA16_SFLOAT, false>(src, faceEdge, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::R32_SFLOAT:
-                resizeCubeToEquirectRGBA8<PixelFormat::R32_SFLOAT, false>(src, faceEdge, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::RG32_SFLOAT:
-                resizeCubeToEquirectRGBA8<PixelFormat::RG32_SFLOAT, false>(src, faceEdge, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::RGB32_SFLOAT:
-                resizeCubeToEquirectRGBA8<PixelFormat::RGB32_SFLOAT, false>(src, faceEdge, dstWidth, dstHeight, outRgba8);
-                return true;
-            case PixelFormat::RGBA32_SFLOAT:
-                resizeCubeToEquirectRGBA8<PixelFormat::RGBA32_SFLOAT, false>(src, faceEdge, dstWidth, dstHeight, outRgba8);
-                return true;
-            default:
-                return false;
-            }
-        }
-
-        // 要求 srcWidth/srcHeight 不超过 canvasEdge, 否则 offsetX/offsetY 的减法会 uint32_t 下溢。
-        void padToSquareRGBA8(std::span<const uint8_t> src, uint32_t srcWidth, uint32_t srcHeight, uint32_t canvasEdge, std::vector<uint8_t>& outRgba8)
-        {
-            outRgba8.assign(static_cast<size_t>(canvasEdge) * canvasEdge * 4, 0);
-            uint32_t offsetX = (canvasEdge - srcWidth) / 2;
-            uint32_t offsetY = (canvasEdge - srcHeight) / 2;
-            for (uint32_t y = 0; y < srcHeight; ++y)
-            {
-                const uint8_t* srcRow = src.data() + static_cast<size_t>(y) * srcWidth * 4;
-                uint8_t* dstRow = outRgba8.data() + (static_cast<size_t>(y + offsetY) * canvasEdge + offsetX) * 4;
-                std::memcpy(dstRow, srcRow, static_cast<size_t>(srcWidth) * 4);
-            }
-        }
 
         // GPU 端常驻的缩略图/图标纹理都不是资产, 不需要 Texture2D 那套压缩存储/离线烘焙语义——
         // 直接用 TextureUtility 生成 mip 链用的同一套 invokeGenerate(线性空间 box filter、
@@ -279,11 +74,20 @@ namespace hyp::ed
     }
 
     ThumbnailProvider::ThumbnailProvider() :
-        mThumbnailDiskCache(Platform::getExecutableDir() / "Cache", "Thumbnails")
+        mThumbnailDiskCache(Platform::getExecutableDir() / "Caches", "Thumbnails")
     {
         const std::filesystem::path& resourceDir = Context::get().getConfig().getResourceDir();
         loadIconTexture(resourceDir / "folder.png", mFolderIconHandle, mFolderIconProxyHandle);
         loadIconTexture(resourceDir / "asset.png", mAssetIconHandle, mAssetIconProxyHandle);
+        mGenerators.push_back(std::make_unique<TextureThumbnailGenerator>());
+        mGenerators.push_back(std::make_unique<MeshThumbnailGenerator>());
+        mGenerators.push_back(std::make_unique<MaterialThumbnailGenerator>());
+        mWorker = std::thread([this] { workerMain(); });
+    }
+
+    ThumbnailProvider::~ThumbnailProvider()
+    {
+        shutdown();
     }
 
     void ThumbnailProvider::loadIconTexture(const std::filesystem::path& pngPath, ImGuiTextureHandle& outHandle, TextureProxyHandle& outProxyHandle)
@@ -357,6 +161,31 @@ namespace hyp::ed
 
     void ThumbnailProvider::shutdown()
     {
+        if (mStopped)
+            return;
+        for (auto& request : mImageRequests)
+            if (!request.cancelled || !request.cancelled())
+                request.callback({}, "Thumbnail provider is shutting down.");
+        mImageRequests.clear();
+        mActiveTask.reset();
+        mActiveRequest.reset();
+        std::deque<QueuedTask> abandonedWorkerTasks;
+        std::deque<QueuedTask> abandonedMainTasks;
+        {
+            std::lock_guard lock(mJobMutex);
+            mStopping = true;
+            abandonedWorkerTasks.swap(mWorkerTasks);
+            abandonedMainTasks.swap(mMainThreadTasks);
+        }
+        mJobCondition.notify_one();
+        abandonedWorkerTasks.clear();
+        abandonedMainTasks.clear();
+        if (mWorker.joinable())
+            mWorker.join();
+        mCompletedJobs.clear();
+        mPendingRequests.clear();
+        mStopped = true;
+
         mFolderIconHandle.reset();
         mAssetIconHandle.reset();
         destroyThumbnailProxy(mFolderIconProxyHandle);
@@ -366,7 +195,7 @@ namespace hyp::ed
 
         for (auto& [guid, thumbnail] : mGpuThumbnails)
         {
-            thumbnail.handle.reset();
+            thumbnail.handle->reset();
             destroyThumbnailProxy(thumbnail.proxyHandle);
             thumbnail.proxyHandle.reset();
         }
@@ -386,66 +215,304 @@ namespace hyp::ed
         }
     }
 
-    void ThumbnailProvider::resetThumbnailBudget() noexcept
+    void ThumbnailProvider::update() noexcept
     {
         ++mCurrentFrame;
-        mThumbnailBudgetThisFrame = kMaxThumbnailsPerFrame;
+        mThumbnailBudgetThisFrame = kMaxNewRequestsPerFrame;
+        for (auto it = mPendingRequests.begin(); it != mPendingRequests.end();)
+        {
+            if (mCurrentFrame - it->second->lastRequestedFrame > 2)
+            {
+                it->second->cancelled.store(true, std::memory_order_relaxed);
+                it = mPendingRequests.erase(it);
+            }
+            else
+                ++it;
+        }
+        std::deque<QueuedTask> discardedTasks;
+        QueuedTask mainTask;
+        {
+            std::lock_guard lock(mJobMutex);
+            auto removeCancelled = [&discardedTasks](std::deque<QueuedTask>& tasks)
+            {
+                for (auto it = tasks.begin(); it != tasks.end();)
+                {
+                    if (it->request->cancelled.load(std::memory_order_relaxed))
+                    {
+                        discardedTasks.emplace_back();
+                        std::swap(discardedTasks.back(), *it);
+                        it = tasks.erase(it);
+                    }
+                    else
+                        ++it;
+                }
+            };
+            removeCancelled(mWorkerTasks);
+            removeCancelled(mMainThreadTasks);
+            if (!mMainThreadTasks.empty())
+            {
+                std::swap(mainTask, mMainThreadTasks.front());
+                mMainThreadTasks.pop_front();
+            }
+        }
+        // Task captures may own large pixel buffers; release them outside the lock.
+        discardedTasks.clear();
+        collectCompletedThumbnails();
+        updateGeneration();
+        if (mainTask.request && !mainTask.request->cancelled.load(std::memory_order_relaxed))
+        {
+            try { mainTask.run(); }
+            catch (...) { finishRequest(mainTask.request); }
+        }
         evictLeastRecentlyUsedThumbnails();
+        updateThumbnailRequests();
+    }
+
+    void ThumbnailProvider::requestThumbnailPng(Guid assetGuid, ThumbnailCallback callback, std::function<bool()> cancelled)
+    {
+        if (mStopped || mStopping)
+        {
+            callback({}, "Thumbnail provider is shutting down.");
+            return;
+        }
+        mImageRequests.push_back({assetGuid, std::move(callback), std::move(cancelled), std::chrono::steady_clock::now() + std::chrono::seconds(50)});
+    }
+
+    void ThumbnailProvider::updateThumbnailRequests()
+    {
+        for (auto it = mImageRequests.begin(); it != mImageRequests.end();)
+        {
+            if (it->cancelled && it->cancelled())
+            {
+                it = mImageRequests.erase(it);
+                continue;
+            }
+            std::string error;
+            std::vector<uint8_t> png;
+            Asset* asset = Context::get().getAssetManager().getAsset(it->guid);
+            IThumbnailGenerator* generator = nullptr;
+            if (!asset || !asset->getRootClass())
+                error = "Asset no longer exists or has no root type.";
+            else
+            {
+                for (const auto& candidate : mGenerators)
+                    if (candidate->supports(*asset->getRootClass()))
+                    {
+                        generator = candidate.get();
+                        break;
+                    }
+                if (!generator)
+                    error = "This asset type does not support thumbnails.";
+                else if (!generator->canGenerate(*asset))
+                    error = "Thumbnail generation is unavailable for this asset; save its changes first.";
+                else if (std::chrono::steady_clock::now() >= it->deadline)
+                    error = "Thumbnail generation timed out.";
+                else
+                {
+                    getThumbnail(asset);
+                    const auto key = computeThumbnailKey(it->guid, asset->getPhysicalPath());
+                    auto failed = mFailedGenerationKeys.find(it->guid);
+                    auto thumbnail = mGpuThumbnails.find(it->guid);
+                    if (failed != mFailedGenerationKeys.end() && failed->second == key)
+                        error = "Thumbnail generation failed.";
+                    else if (thumbnail != mGpuThumbnails.end() && thumbnail->second.key == key && !thumbnail->second.pixels.empty())
+                    {
+                        int size = 0;
+                        unsigned char* bytes = stbi_write_png_to_mem(thumbnail->second.pixels.data(), static_cast<int>(kThumbnailSize) * 4,
+                            static_cast<int>(kThumbnailSize), static_cast<int>(kThumbnailSize), 4, &size);
+                        if (!bytes)
+                            error = "Failed to encode thumbnail as PNG.";
+                        else
+                        {
+                            png.assign(bytes, bytes + size);
+                            free(bytes);
+                        }
+                    }
+                }
+            }
+            if (!error.empty() || !png.empty())
+            {
+                auto callback = std::move(it->callback);
+                it = mImageRequests.erase(it);
+                callback(std::move(png), std::move(error));
+            }
+            else
+                ++it;
+        }
+    }
+
+    void ThumbnailProvider::prepareGeneration(Request request)
+    {
+        Asset* asset = Context::get().getAssetManager().getAsset(request->guid);
+        if (!asset || asset->getPhysicalPath() != request->physicalPath ||
+            computeThumbnailKey(request->guid, request->physicalPath) != request->key)
+        {
+            request->cancelled.store(true, std::memory_order_relaxed);
+            mPendingRequests.erase(request->guid);
+            return;
+        }
+        if (!request->generator->canGenerate(*asset))
+        {
+            request->cancelled.store(true, std::memory_order_relaxed);
+            mPendingRequests.erase(request->guid);
+            return;
+        }
+        if (request->task)
+        {
+            if (mActiveTask)
+                enqueueMainThreadTask(request, [this, request] { prepareGeneration(request); });
+            else
+            {
+                mActiveTask = std::move(request->task);
+                mActiveRequest = request;
+            }
+            return;
+        }
+        auto preparation = request->generator->prepare(*asset);
+        if (auto* task = std::get_if<std::unique_ptr<IThumbnailGenerator::Task>>(&preparation))
+        {
+            if (!*task)
+            {
+                finishRequest(request, {}, {}, true);
+                return;
+            }
+            request->task = std::move(*task);
+            if (mActiveTask)
+                enqueueMainThreadTask(request, [this, request] { prepareGeneration(request); });
+            else
+            {
+                mActiveTask = std::move(request->task);
+                mActiveRequest = request;
+            }
+            return;
+        }
+        auto work = std::move(std::get<IThumbnailGenerator::Work>(preparation));
+        if (!work)
+        {
+            finishRequest(request);
+            return;
+        }
+        enqueueWorkerTask(request, [this, request, work = std::move(work)]
+        {
+            auto pixels = work();
+            if (request->cancelled.load(std::memory_order_relaxed))
+                return;
+            if (!pixels || pixels->size() != static_cast<size_t>(kThumbnailSize) * kThumbnailSize * 4)
+            {
+                finishRequest(request);
+                return;
+            }
+            saveThumbnailPixels(request->key, *pixels);
+            finishRequest(request, buildThumbnailMips(std::move(*pixels)));
+        });
+    }
+
+    void ThumbnailProvider::updateGeneration()
+    {
+        if (!mActiveTask)
+            return;
+        Request request = mActiveRequest;
+        Asset* asset = Context::get().getAssetManager().getAsset(request->guid);
+        auto pending = mPendingRequests.find(request->guid);
+        if (request->cancelled.load(std::memory_order_relaxed) || pending == mPendingRequests.end() ||
+            pending->second != request || !asset || asset->getPhysicalPath() != request->physicalPath ||
+            computeThumbnailKey(request->guid, request->physicalPath) != request->key || !request->generator->canGenerate(*asset))
+        {
+            if (pending != mPendingRequests.end() && pending->second == request)
+                mPendingRequests.erase(pending);
+            request->cancelled.store(true, std::memory_order_relaxed);
+            mActiveTask.reset();
+            mActiveRequest.reset();
+            return;
+        }
+        IThumbnailGenerator::Result result;
+        try { result = mActiveTask->update(); }
+        catch (...) { result.status = IThumbnailGenerator::Status::Retry; }
+        if (result.status == IThumbnailGenerator::Status::Pending)
+            return;
+        mActiveTask.reset();
+        mActiveRequest.reset();
+        if (result.status != IThumbnailGenerator::Status::Success || result.pixels.size() != size_t(kThumbnailSize) * kThumbnailSize * 4)
+        {
+            finishRequest(request, {}, {}, result.status != IThumbnailGenerator::Status::Failed);
+            return;
+        }
+        enqueueWorkerTask(request, [this, request, pixels = std::move(result.pixels)]() mutable
+        {
+            auto mips = buildThumbnailMips(pixels);
+            finishRequest(request, std::move(mips), std::move(pixels));
+        });
     }
 
     ImTextureID ThumbnailProvider::getThumbnail(Asset* asset)
     {
         if (!asset || !asset->getRootClass())
             return 0;
-
         Class* rootClass = asset->getRootClass();
-        bool isTexture2D = rootClass->isDerivedFrom(Texture2D::staticClass());
-        bool isTextureCube = !isTexture2D && rootClass->isDerivedFrom(TextureCube::staticClass());
-        if (!isTexture2D && !isTextureCube)
+        IThumbnailGenerator* generator = nullptr;
+        for (const auto& candidate : mGenerators)
+        {
+            if (candidate->supports(*rootClass))
+            {
+                generator = candidate.get();
+                break;
+            }
+        }
+        if (!generator)
             return 0;
 
         Guid guid = asset->getRootGuid();
-
+        if (!generator->canGenerate(*asset))
+            return 0;
+        const auto& path = asset->getPhysicalPath();
+        uint128_t key = computeThumbnailKey(guid, path);
         if (auto it = mGpuThumbnails.find(guid); it != mGpuThumbnails.end())
         {
-            it->second.lastUsedFrame = mCurrentFrame;
-            return it->second.handle.get();
+            if (it->second.key == key)
+            {
+                it->second.lastUsedFrame = mCurrentFrame;
+                return it->second.handle->get();
+            }
+            it->second.handle->reset();
+            destroyThumbnailProxy(it->second.proxyHandle);
+            mGpuThumbnails.erase(it);
         }
-
-        const std::filesystem::path& physicalPath = asset->getPhysicalPath();
-        uint128_t currentKey = computeThumbnailKey(guid, physicalPath);
-
-        // 之前在这个 mtime 下生成失败过(比如格式暂不支持)就不再重试——不然每一帧只要
-        // 预算够就会重新触发一次完整生成(现查 Asset、解压 BulkData), 对一个永远不会成功
-        // 的资产来说等于每帧都在做无用功、直接把帧率拖垮。资产改动后 mtime 变了, 这里自然
-        // 不再匹配, 会正常重新尝试一次。
-        if (auto it = mFailedGenerationKeys.find(guid); it != mFailedGenerationKeys.end() && it->second == currentKey)
-            return 0;
-
-        if (std::optional<std::vector<uint8_t>> diskPixels = tryLoadThumbnailPixels(guid, physicalPath))
+        if (auto it = mPendingRequests.find(guid); it != mPendingRequests.end())
         {
-            uploadThumbnail(guid, *diskPixels);
-            return mGpuThumbnails[guid].handle.get();
+            if (it->second->key == key && it->second->physicalPath == path)
+            {
+                it->second->lastRequestedFrame = mCurrentFrame;
+                return 0;
+            }
+            it->second->cancelled.store(true, std::memory_order_relaxed);
+            mPendingRequests.erase(it);
         }
-
-        if (mThumbnailBudgetThisFrame <= 0)
+        if (auto it = mFailedGenerationKeys.find(guid); it != mFailedGenerationKeys.end() && it->second == key)
             return 0;
+        if (auto it = mRetryFrames.find(guid); it != mRetryFrames.end() && it->second.key == key && mCurrentFrame < it->second.frame)
+            return 0;
+        if (mThumbnailBudgetThisFrame <= 0 || mPendingRequests.size() >= kMaxPendingThumbnails)
+            return 0;
+
+        auto request = std::make_shared<ThumbnailRequest>();
+        request->guid = guid;
+        request->generator = generator;
+        request->key = key;
+        request->physicalPath = path;
+        request->lastRequestedFrame = mCurrentFrame;
         --mThumbnailBudgetThisFrame;
-
-        std::vector<uint8_t> generatedPixels;
-        bool generated = isTexture2D
-            ? generateTextureThumbnail(*asset, generatedPixels)
-            : generateCubeThumbnail(*asset, generatedPixels);
-        if (!generated)
+        mPendingRequests[guid] = request;
+        enqueueWorkerTask(request, [this, request]
         {
-            mFailedGenerationKeys[guid] = currentKey;
-            return 0;
-        }
-        mFailedGenerationKeys.erase(guid);
-
-        saveThumbnailPixels(guid, physicalPath, generatedPixels);
-        uploadThumbnail(guid, generatedPixels);
-        return mGpuThumbnails[guid].handle.get();
+            auto pixels = tryLoadThumbnailPixels(request->key);
+            if (request->cancelled.load(std::memory_order_relaxed))
+                return;
+            if (pixels)
+                finishRequest(request, buildThumbnailMips(std::move(*pixels)));
+            else
+                enqueueMainThreadTask(request, [this, request] { prepareGeneration(request); });
+        });
+        return 0;
     }
 
     void ThumbnailProvider::evictLeastRecentlyUsedThumbnails()
@@ -466,7 +533,7 @@ namespace hyp::ed
         for (size_t i = 0; i < evictCount; ++i)
         {
             auto it = mGpuThumbnails.find(byAge[i]);
-            it->second.handle.reset();
+            it->second.handle->reset();
             destroyThumbnailProxy(it->second.proxyHandle);
             mGpuThumbnails.erase(it);
         }
@@ -483,9 +550,9 @@ namespace hyp::ed
         return key;
     }
 
-    std::optional<std::vector<uint8_t>> ThumbnailProvider::tryLoadThumbnailPixels(Guid guid, const std::filesystem::path& physicalPath) const
+    std::optional<std::vector<uint8_t>> ThumbnailProvider::tryLoadThumbnailPixels(uint128_t key) const
     {
-        std::optional<std::vector<uint8_t>> pngBytes = mThumbnailDiskCache.tryLoad(computeThumbnailKey(guid, physicalPath));
+        std::optional<std::vector<uint8_t>> pngBytes = mThumbnailDiskCache.tryLoad(key);
         if (!pngBytes)
             return std::nullopt;
 
@@ -494,8 +561,7 @@ namespace hyp::ed
         if (!pixels)
             return std::nullopt;
 
-        // 尺寸跟 kMaxThumbnailEdge 对不上说明是旧格式的缓存(改分辨率/加方形填充之前生成的), 当作未命中处理。
-        if (width != static_cast<int>(kMaxThumbnailEdge) || height != static_cast<int>(kMaxThumbnailEdge))
+        if (width != static_cast<int>(kThumbnailSize) || height != static_cast<int>(kThumbnailSize))
         {
             stbi_image_free(pixels);
             return std::nullopt;
@@ -506,105 +572,110 @@ namespace hyp::ed
         return rgba8;
     }
 
-    void ThumbnailProvider::saveThumbnailPixels(Guid guid, const std::filesystem::path& physicalPath, std::span<const uint8_t> rgba8) const
+    void ThumbnailProvider::saveThumbnailPixels(uint128_t key, std::span<const uint8_t> rgba8) const
     {
         int pngSize = 0;
-        unsigned char* pngData = stbi_write_png_to_mem(rgba8.data(), static_cast<int>(kMaxThumbnailEdge) * 4, static_cast<int>(kMaxThumbnailEdge), static_cast<int>(kMaxThumbnailEdge), 4, &pngSize);
+        unsigned char* pngData = stbi_write_png_to_mem(rgba8.data(), static_cast<int>(kThumbnailSize) * 4, static_cast<int>(kThumbnailSize), static_cast<int>(kThumbnailSize), 4, &pngSize);
         if (!pngData)
             return;
 
-        mThumbnailDiskCache.save(computeThumbnailKey(guid, physicalPath), std::span<const uint8_t>(pngData, static_cast<size_t>(pngSize)));
+        mThumbnailDiskCache.save(key, std::span<const uint8_t>(pngData, static_cast<size_t>(pngSize)));
         free(pngData);
     }
 
-    bool ThumbnailProvider::generateTextureThumbnail(Asset& asset, std::vector<uint8_t>& outRgba8) const
+    void ThumbnailProvider::enqueueWorkerTask(Request request, std::function<void()> task)
     {
-        bool wasLoaded = asset.getState() != AssetState::Unloaded;
-        if (!wasLoaded)
-            asset.load();
-
-        bool generated = false;
-        if (TRef<Texture2D> texture = asset.getRootObject<Texture2D>())
         {
-            const Texture::Description& desc = texture->getDescription();
-            if (desc.width > 0 && desc.height > 0)
+            std::lock_guard lock(mJobMutex);
+            if (mStopping || request->cancelled.load(std::memory_order_relaxed))
+                return;
+            mWorkerTasks.push_back({std::move(request), std::move(task)});
+        }
+        mJobCondition.notify_one();
+    }
+
+    void ThumbnailProvider::enqueueMainThreadTask(Request request, std::function<void()> task)
+    {
+        std::lock_guard lock(mJobMutex);
+        if (!mStopping && !request->cancelled.load(std::memory_order_relaxed))
+            mMainThreadTasks.push_back({std::move(request), std::move(task)});
+    }
+
+    void ThumbnailProvider::finishRequest(Request request, std::vector<UploadMip> mips, std::vector<uint8_t> pixelsToSave, bool retry)
+    {
+        std::lock_guard lock(mJobMutex);
+        if (!mStopping && !request->cancelled.load(std::memory_order_relaxed))
+            mCompletedJobs.push_back({std::move(request), !mips.empty(), retry, std::move(mips), std::move(pixelsToSave)});
+    }
+
+    void ThumbnailProvider::workerMain()
+    {
+        for (;;)
+        {
+            QueuedTask job;
             {
-                uint32_t fitWidth, fitHeight;
-                if (desc.width >= desc.height)
-                {
-                    fitWidth = kMaxThumbnailEdge;
-                    fitHeight = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(desc.height) * kMaxThumbnailEdge / desc.width)));
-                }
+                std::unique_lock lock(mJobMutex);
+                mJobCondition.wait(lock, [this] { return mStopping || !mWorkerTasks.empty(); });
+                if (mStopping)
+                    return;
+                job = std::move(mWorkerTasks.front());
+                mWorkerTasks.pop_front();
+            }
+            if (job.request->cancelled.load(std::memory_order_relaxed))
+                continue;
+            try { job.run(); }
+            catch (...) { finishRequest(job.request); }
+        }
+    }
+
+    void ThumbnailProvider::collectCompletedThumbnails()
+    {
+        std::deque<ThumbnailResult> completed;
+        {
+            std::lock_guard lock(mJobMutex);
+            completed.swap(mCompletedJobs);
+        }
+        for (auto& result : completed)
+        {
+            auto& request = result.request;
+            auto pending = mPendingRequests.find(request->guid);
+            if (pending == mPendingRequests.end() || pending->second != request)
+                continue;
+            mPendingRequests.erase(pending);
+            Asset* asset = Context::get().getAssetManager().getAsset(request->guid);
+            if (request->cancelled.load(std::memory_order_relaxed) || !asset ||
+                computeThumbnailKey(request->guid, request->physicalPath) != request->key ||
+                !request->generator->canGenerate(*asset))
+                continue;
+            if (!result.generated)
+            {
+                if (result.retry)
+                    mRetryFrames[request->guid] = { request->key, mCurrentFrame + 60 };
                 else
-                {
-                    fitHeight = kMaxThumbnailEdge;
-                    fitWidth = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(desc.width) * kMaxThumbnailEdge / desc.height)));
-                }
-
-                std::vector<uint8_t> sourcePixels = texture->copySourcePixels();
-                std::vector<uint8_t> fitPixels;
-                if (resizeSourcePixelsToRGBA8(desc.format, texture->isSRGB(), sourcePixels, desc.width, desc.height, fitWidth, fitHeight, fitPixels))
-                {
-                    padToSquareRGBA8(fitPixels, fitWidth, fitHeight, kMaxThumbnailEdge, outRgba8);
-                    generated = true;
-                }
+                    mFailedGenerationKeys[request->guid] = request->key;
+                continue;
             }
-        }
-
-        if (!wasLoaded)
-            asset.tryUnload();
-
-        return generated;
-    }
-
-    bool ThumbnailProvider::generateCubeThumbnail(Asset& asset, std::vector<uint8_t>& outRgba8) const
-    {
-        bool wasLoaded = asset.getState() != AssetState::Unloaded;
-        if (!wasLoaded)
-            asset.load();
-
-        bool generated = false;
-        if (TRef<TextureCube> cube = asset.getRootObject<TextureCube>())
-        {
-            const Texture::Description& desc = cube->getDescription();
-            if (desc.width > 0)
+            mFailedGenerationKeys.erase(request->guid);
+            mRetryFrames.erase(request->guid);
+            if (!result.pixelsToSave.empty())
             {
-                std::vector<uint8_t> sourcePixels = cube->copySourcePixels();
-                std::vector<uint8_t> equirectPixels;
-                if (resizeCubeSourcePixelsToEquirectRGBA8(desc.format, cube->isSRGB(), sourcePixels, desc.width, kCubeThumbnailWidth, kCubeThumbnailHeight, equirectPixels))
+                enqueueWorkerTask(request, [this, request, pixels = std::move(result.pixelsToSave)]
                 {
-                    padToSquareRGBA8(equirectPixels, kCubeThumbnailWidth, kCubeThumbnailHeight, kMaxThumbnailEdge, outRgba8);
-                    generated = true;
-                }
+                    saveThumbnailPixels(request->key, pixels);
+                });
             }
+            uploadThumbnail(request->guid, std::move(result.mips));
+            mGpuThumbnails.at(request->guid).key = request->key;
         }
-
-        if (!wasLoaded)
-            asset.tryUnload();
-
-        return generated;
     }
-
-    void ThumbnailProvider::uploadThumbnail(Guid guid, std::span<const uint8_t> rgba8)
+    std::vector<ThumbnailProvider::UploadMip> ThumbnailProvider::buildThumbnailMips(std::vector<uint8_t> rgba8)
     {
-        GpuThumbnail& entry = mGpuThumbnails[guid];
-        entry.lastUsedFrame = mCurrentFrame;
-
-        // 直接建 TextureProxy, 不经过 Texture2D——这里管理的纹理只上传一次、显示、
-        // evict 时丢弃, 不需要 Texture2D 为"可编辑资产"提供的那套压缩存储 source pixels/
-        // 离线烘焙质量 mip 生成/DDC 缓存语义, 那套语义本身才是之前 2~3 秒卡顿的根源。
-        std::vector<uint8_t> extraMips = generateThumbnailMipChain<true>(rgba8, kMaxThumbnailEdge, kMaxThumbnailEdge, kThumbnailMipLevels);
-
-        struct UploadMip
-        {
-            uint32_t level;
-            std::vector<uint8_t> data;
-        };
+        std::vector<uint8_t> extraMips = generateThumbnailMipChain<true>(rgba8, kThumbnailSize, kThumbnailSize, kThumbnailMipLevels);
         std::vector<UploadMip> uploadMips;
         uploadMips.reserve(kThumbnailMipLevels);
-        uploadMips.push_back(UploadMip{ 0, std::vector<uint8_t>(rgba8.begin(), rgba8.end()) });
+        uploadMips.push_back(UploadMip{ 0, std::move(rgba8) });
         {
-            uint32_t mipEdge = kMaxThumbnailEdge;
+            uint32_t mipEdge = kThumbnailSize;
             size_t offset = 0;
             for (uint32_t level = 1; level < kThumbnailMipLevels; ++level)
             {
@@ -615,17 +686,25 @@ namespace hyp::ed
             }
         }
 
+        return uploadMips;
+    }
+
+    void ThumbnailProvider::uploadThumbnail(Guid guid, std::vector<UploadMip> uploadMips)
+    {
+        GpuThumbnail& entry = mGpuThumbnails[guid];
+        entry.pixels = uploadMips.front().data;
+        entry.lastUsedFrame = mCurrentFrame;
         entry.proxyHandle = Context::get().getRenderFrontend().allocateProxyHandle<ProxyType::Texture>();
         TextureProxyHandle proxyHandle = entry.proxyHandle;
         Context::get().getRenderFrontend().enqueueLambda(
-            [proxyHandle, mips = std::move(uploadMips), handlePtr = &entry.handle](FrameContext& context) mutable
+            [proxyHandle, mips = std::move(uploadMips), handle = entry.handle](FrameContext& context) mutable
             {
                 rhi::TextureDesc desc;
                 desc.type = rhi::TextureType::Texture_2D;
                 // encodeLinearToRGBA8() 已经把像素编码成直接显示语义的字节, 理由同 loadIconTexture()
                 // 的注释——这里不需要、也不能再让 GPU 采样时做一次 sRGB 解码。
                 desc.format = rhi::TextureFormat::RGBA8_UNORM;
-                desc.extent = { kMaxThumbnailEdge, kMaxThumbnailEdge, 1 };
+                desc.extent = { kThumbnailSize, kThumbnailSize, 1 };
                 desc.mipCount = kThumbnailMipLevels;
                 desc.layerCount = 1;
                 desc.usage = rhi::TextureUsage::Transfer_Dst | rhi::TextureUsage::Sampled;
@@ -634,7 +713,7 @@ namespace hyp::ed
                 TextureProxy* proxy = context.getProxyManager().getProxy<ProxyType::Texture>(proxyHandle);
                 for (auto& mip : mips)
                     proxy->stageUpload(std::move(mip.data), mip.level, 0, 1);
-                handlePtr->update(proxy->getTextureView());
+                handle->update(proxy->getTextureView());
             }
         );
     }

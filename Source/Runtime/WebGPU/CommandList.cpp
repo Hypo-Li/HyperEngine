@@ -3,6 +3,7 @@
 #include "BindGroup.h"
 #include "Buffer.h"
 #include "Pipeline.h"
+#include "QueryPool.h"
 #include "Texture.h"
 #include "WgpuFormatUtil.h"
 
@@ -47,13 +48,46 @@ namespace hyp::wgpu
         }
     }
 
-    static WGPUColor convertClearColor(const rhi::ClearColorValue& value) noexcept
+    static WGPUColor convertClearColor(const rhi::ClearColorValue& value, rhi::TextureFormat format) noexcept
     {
         WGPUColor color = {};
-        color.r = value.float32.x;
-        color.g = value.float32.y;
-        color.b = value.float32.z;
-        color.a = value.float32.w;
+        switch (format)
+        {
+        case rhi::TextureFormat::R8_UINT:
+        case rhi::TextureFormat::RG8_UINT:
+        case rhi::TextureFormat::RGBA8_UINT:
+        case rhi::TextureFormat::R16_UINT:
+        case rhi::TextureFormat::RG16_UINT:
+        case rhi::TextureFormat::RGBA16_UINT:
+        case rhi::TextureFormat::R32_UINT:
+        case rhi::TextureFormat::RG32_UINT:
+        case rhi::TextureFormat::RGBA32_UINT:
+            color.r = value.uint32.x;
+            color.g = value.uint32.y;
+            color.b = value.uint32.z;
+            color.a = value.uint32.w;
+            break;
+        case rhi::TextureFormat::R8_SINT:
+        case rhi::TextureFormat::RG8_SINT:
+        case rhi::TextureFormat::RGBA8_SINT:
+        case rhi::TextureFormat::R16_SINT:
+        case rhi::TextureFormat::RG16_SINT:
+        case rhi::TextureFormat::RGBA16_SINT:
+        case rhi::TextureFormat::R32_SINT:
+        case rhi::TextureFormat::RG32_SINT:
+        case rhi::TextureFormat::RGBA32_SINT:
+            color.r = value.int32.x;
+            color.g = value.int32.y;
+            color.b = value.int32.z;
+            color.a = value.int32.w;
+            break;
+        default:
+            color.r = value.float32.x;
+            color.g = value.float32.y;
+            color.b = value.float32.z;
+            color.a = value.float32.w;
+            break;
+        }
         return color;
     }
 
@@ -312,6 +346,13 @@ namespace hyp::wgpu
                 ptr += sizeof(rhi::DrawIndexedIndirectCommand);
                 break;
             }
+            case rhi::CommandType::Draw_Mesh_Tasks_Indirect:
+            {
+                const auto* cmd = reinterpret_cast<const rhi::DrawMeshTasksIndirectCommand*>(ptr);
+                drawMeshTasksIndirectBackend(cmd->buffer, cmd->offset, cmd->drawCount, cmd->stride);
+                ptr += sizeof(rhi::DrawMeshTasksIndirectCommand);
+                break;
+            }
             case rhi::CommandType::Dispatch:
             {
                 const auto* cmd = reinterpret_cast<const rhi::DispatchCommand*>(ptr);
@@ -381,6 +422,27 @@ namespace hyp::wgpu
                 const auto* regions = reinterpret_cast<const rhi::BufferTextureCopyRegion*>(regionsPtr);
                 copyTextureToBufferBackend(cmd->srcTexture, cmd->dstBuffer, std::span(regions, cmd->regionCount));
                 ptr = regionsPtr + cmd->regionCount * sizeof(rhi::BufferTextureCopyRegion);
+                break;
+            }
+            case rhi::CommandType::Reset_Queries:
+            {
+                const auto* cmd = reinterpret_cast<const rhi::ResetQueriesCommand*>(ptr);
+                resetQueriesBackend(cmd->pool, cmd->firstQuery, cmd->queryCount);
+                ptr += sizeof(rhi::ResetQueriesCommand);
+                break;
+            }
+            case rhi::CommandType::Write_Timestamp:
+            {
+                const auto* cmd = reinterpret_cast<const rhi::WriteTimestampCommand*>(ptr);
+                writeTimestampBackend(cmd->pool, cmd->queryIndex);
+                ptr += sizeof(rhi::WriteTimestampCommand);
+                break;
+            }
+            case rhi::CommandType::Resolve_Queries:
+            {
+                const auto* cmd = reinterpret_cast<const rhi::ResolveQueriesCommand*>(ptr);
+                resolveQueriesBackend(cmd->pool, cmd->firstQuery, cmd->queryCount, cmd->dstBuffer, cmd->dstOffset);
+                ptr += sizeof(rhi::ResolveQueriesCommand);
                 break;
             }
             case rhi::CommandType::Begin_Debug_Group:
@@ -542,7 +604,8 @@ namespace hyp::wgpu
             wgpuColorAttachments[i].depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
             wgpuColorAttachments[i].loadOp = convertLoadOp(src.loadOp);
             wgpuColorAttachments[i].storeOp = convertStoreOp(src.storeOp);
-            wgpuColorAttachments[i].clearValue = convertClearColor(src.clearColor);
+            if (src.textureView)
+                wgpuColorAttachments[i].clearValue = convertClearColor(src.clearColor, src.textureView->getDesc().format);
         }
 
         WGPURenderPassDepthStencilAttachment wgpuDepthStencilAttachment = {};
@@ -669,6 +732,11 @@ namespace hyp::wgpu
             uint64_t o = offset + i * stride;
             wgpuRenderPassEncoderDrawIndexedIndirect(mRenderPassEncoder, wgpuBuffer, o);
         }
+    }
+
+    void CommandList::drawMeshTasksIndirectBackend(const rhi::Buffer*, uint64_t, uint32_t, uint32_t)
+    {
+        assert(false && "DrawMeshTasksIndirect is not supported on WebGPU");
     }
 
     void CommandList::dispatchBackend(uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
@@ -850,6 +918,29 @@ namespace hyp::wgpu
                 }
             }
         }
+    }
+
+    void CommandList::resetQueriesBackend(const rhi::QueryPool* /*pool*/, uint32_t /*firstQuery*/, uint32_t /*queryCount*/)
+    {
+    }
+
+    void CommandList::writeTimestampBackend(const rhi::QueryPool* pool, uint32_t queryIndex)
+    {
+        assert(mRenderPassEncoder == nullptr && mComputePassEncoder == nullptr && "WriteTimestamp cannot be inside pass");
+        wgpuCommandEncoderWriteTimestamp(mEncoder, static_cast<const QueryPool*>(pool)->getHandle(), queryIndex);
+    }
+
+    void CommandList::resolveQueriesBackend(const rhi::QueryPool* pool, uint32_t firstQuery, uint32_t queryCount, const rhi::Buffer* dstBuffer, uint64_t dstOffset)
+    {
+        assert(mRenderPassEncoder == nullptr && mComputePassEncoder == nullptr && "ResolveQueries cannot be inside pass");
+        wgpuCommandEncoderResolveQuerySet(
+            mEncoder,
+            static_cast<const QueryPool*>(pool)->getHandle(),
+            firstQuery,
+            queryCount,
+            static_cast<const Buffer*>(dstBuffer)->getHandle(),
+            dstOffset
+        );
     }
 
     void CommandList::beginDebugGroupBackend(HString label, float4 color)

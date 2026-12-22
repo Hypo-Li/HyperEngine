@@ -5,11 +5,18 @@
 #include <RenderBase/RenderFrontend.h>
 #include <Renderer/RendererContext.h>
 #include <Renderer/SceneView.h>
-#include <Renderer/CameraProxy.h>
-#include <Renderer/SceneProxy.h>
+#include <Renderer/Proxy/CameraProxy.h>
+#include <Renderer/Proxy/SceneProxy.h>
 
 namespace hyp
 {
+    void Camera::visitObjectReferences(ObjectReferenceVisitor& visitor) const
+    {
+        Component::visitObjectReferences(visitor);
+        if (mRenderTarget)
+            visitor.visit(mRenderTarget);
+    }
+
     REGISTER_CLASS(Camera)
 
     void Camera::onRegister()
@@ -48,6 +55,7 @@ namespace hyp
             projectionAxis = mProjectionAxis,
             fov = mFov, orthoSize = mOrthoSize,
             nearPlane = mNearPlane, farPlane = mFarPlane,
+            minScreenRadius = mMinScreenRadius,
             postProcessSettings = mPostProcessSettings](FrameContext& context)
             {
                 auto& proxyManager = context.getProxyManager();
@@ -78,7 +86,8 @@ namespace hyp
                     .fov = fov,
                     .orthoSize = orthoSize,
                     .nearPlane = nearPlane,
-                    .farPlane = farPlane
+                    .farPlane = farPlane,
+                    .minScreenRadius = minScreenRadius
                 });
             }
         );
@@ -212,6 +221,21 @@ namespace hyp
         mCullingMask = newMask;
     }
 
+    void Camera::setMinScreenRadius(float newRadius)
+    {
+        mMinScreenRadius = newRadius;
+        if (!mProxyHandle.isValid())
+            return;
+
+        Context::get().getRenderFrontend().enqueueLambda(
+            [proxyHandle = mProxyHandle,
+            minScreenRadius = mMinScreenRadius](FrameContext& context)
+            {
+                context.getProxyManager().getProxy(proxyHandle)->setMinScreenRadius(minScreenRadius);
+            }
+        );
+    }
+
     void Camera::setPriority(int newPriority) noexcept
     {
         mPriority = newPriority;
@@ -307,12 +331,13 @@ namespace hyp
     template <> Type* Reflection::createType<Camera>()
     {
         auto c = new TClass<Camera, Component>("Camera");
-        /*c->addProperty("Projection Type", &Camera::mProjectionType);
+        c->addProperty("Projection Type", &Camera::mProjectionType);
         c->addProperty("Projection Axis", &Camera::mProjectionAxis);
         c->addProperty("Fov", &Camera::mFov);
         c->addProperty("Ortho Size", &Camera::mOrthoSize);
         c->addProperty("Near Plane", &Camera::mNearPlane);
-        c->addProperty("Far Plane", &Camera::mFarPlane);*/
+        c->addProperty("Far Plane", &Camera::mFarPlane);
+        c->addProperty("Min Screen Radius", &Camera::mMinScreenRadius)->setCustomSetter(&Camera::setMinScreenRadius)->addAttribute(attr::Range{ 0.0f, 1.0f, 0.001f });
         return c;
     }
 }

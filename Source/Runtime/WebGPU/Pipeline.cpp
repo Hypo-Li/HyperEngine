@@ -49,6 +49,12 @@ namespace hyp::wgpu
             assert(false && "WebGPU does not support sint32x3 vertex format");
             return WGPUVertexFormat_Sint32x4;
         case rhi::VertexFormat::Sint32x4:   return WGPUVertexFormat_Sint32x4;
+        case rhi::VertexFormat::Uint8x4:    return WGPUVertexFormat_Uint8x4;
+        case rhi::VertexFormat::Snorm8x4:   return WGPUVertexFormat_Snorm8x4;
+        case rhi::VertexFormat::Unorm8x4:   return WGPUVertexFormat_Unorm8x4;
+        case rhi::VertexFormat::Uint16x4:   return WGPUVertexFormat_Uint16x4;
+        case rhi::VertexFormat::Snorm16x4:  return WGPUVertexFormat_Snorm16x4;
+        case rhi::VertexFormat::Unorm16x4:  return WGPUVertexFormat_Unorm16x4;
         default:
             assert(false && "Unsupported vertex format");
             return WGPUVertexFormat_Float32;

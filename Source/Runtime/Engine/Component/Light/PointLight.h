@@ -1,10 +1,11 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "LocalLight.h"
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 namespace hyp
 {
-    class PointLight : public LocalLight
+    class HYP_API PointLight : public LocalLight
     {
         REFLECT_CLASS(PointLight)
     public:
@@ -32,9 +33,13 @@ namespace hyp
 
         void applyCastShadows() override;
 
+        void applyAttenuationRadius() override;
+
+        void applySourceRadius() override;
+
     private:
         PointLightProxyHandle mProxyHandle;
     };
 
-    template <> Type* Reflection::createType<PointLight>();
+    template <> HYP_API Type* Reflection::createType<PointLight>();
 }

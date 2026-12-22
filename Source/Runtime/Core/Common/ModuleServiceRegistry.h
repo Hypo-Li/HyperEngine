@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <memory>
 #include <typeindex>
 #include <unordered_map>
@@ -18,7 +19,7 @@ namespace hyp
     // 内部用 shared_ptr<void> 做类型擦除存储(不是 std::any——any 要求持有的类型可拷贝构造,
     // 存不了 move-only 的 unique_ptr<TService>)。shared_ptr<void> 的控制块记住了构造时的
     // 具体类型, 析构时依然会调到正确的类型析构函数, 生命周期语义和直接存 unique_ptr 一致。
-    class ModuleServiceRegistry
+    class HYP_API ModuleServiceRegistry
     {
     public:
         static ModuleServiceRegistry& get();

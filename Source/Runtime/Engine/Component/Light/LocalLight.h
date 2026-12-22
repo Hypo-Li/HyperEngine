@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Light.h"
 
 namespace hyp
@@ -26,9 +27,13 @@ namespace hyp
         }
 
     protected:
+        virtual void applyAttenuationRadius() = 0;
+
+        virtual void applySourceRadius() = 0;
+
         float mAttenuationRadius = 5.0f;
         float mSourceRadius = 0.0f;
     };
 
-    template <> Type* Reflection::createType<LocalLight>();
+    template <> HYP_API Type* Reflection::createType<LocalLight>();
 }

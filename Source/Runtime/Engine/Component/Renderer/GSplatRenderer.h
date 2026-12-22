@@ -1,13 +1,14 @@
 #pragma once
-#include "../../Framework/Component.h"
+#include <Core/Common/Api.h>
+#include "Renderer.h"
 #include "../../Framework/Transform.h"
 #include "../../GSplat/GSplat.h"
 
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 namespace hyp
 {
-    class GSplatRenderer : public Component, public ITransformListener
+    class HYP_API GSplatRenderer : public Renderer, public ITransformListener
     {
         REFLECT_CLASS(GSplatRenderer)
     public:
@@ -32,10 +33,12 @@ namespace hyp
             return mGSplat;
         }
 
+        BoxSphereBoundsd computeBounds() override;
+
     private:
-        TRef<GSplat> mGSplat;
+        GSplat* mGSplat = nullptr;
         GSplatRenderProxyHandle mProxyHandle;
     };
 
-    template <> Type* Reflection::createType<GSplatRenderer>();
+    template <> HYP_API Type* Reflection::createType<GSplatRenderer>();
 }

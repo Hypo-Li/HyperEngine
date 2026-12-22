@@ -23,7 +23,7 @@ Texture2D<float4> TraceRadiance;
 Texture2D<float> TraceHit;
 
 [[vk::binding(4, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(5, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -33,6 +33,8 @@ Texture2D<float4> GbufferCImage;
 
 [[vk::binding(7, 2)]]
 Texture2D<float4> GbufferDImage;
+[[vk::binding(10, 2)]]
+Texture2D<uint> GbufferEImage;
 
 [[vk::binding(8, 2)]]
 [format("r11f_g11f_b10f")]
@@ -89,17 +91,18 @@ void ComputeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
     // 否则越往后处理的邻域被钳得越死, 跟 UE CenterRayHitT 的固定语义不一致
     const float centerRayHitT = minRayHitT;
 
-    uint2 gbufferA = GbufferAImage[pixel];
+    float4 gbufferA = GbufferAImage[pixel];
     float4 gbufferB = GbufferBImage[pixel];
     float4 gbufferC = GbufferCImage[pixel];
     float4 gbufferD = GbufferDImage[pixel];
+    uint gbufferE = GbufferEImage[pixel];
 
     float2 screenUV = (float2(pixel) + 0.5) * uViewData.resolution.zw;
     float3 centerViewPosition = reflectionViewPositionAtDepth(screenUV, centerRayDepth, uViewData);
     float3 viewDirVS = normalize(-centerViewPosition);
     float3 viewDirWS = mul(uViewData.worldToViewRot, viewDirVS);
 
-    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, viewDirWS);
+    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, gbufferE, viewDirWS);
     bool isClearCoat = sp.shadingModel == ShadingModel::Clear_Coat;
     float topLayerRoughness = isClearCoat ? sp.clearCoatRoughness : sp.roughness;
     float3 topLayerNormalWS = isClearCoat ? sp.clearCoatNormalWS : sp.normalWS;

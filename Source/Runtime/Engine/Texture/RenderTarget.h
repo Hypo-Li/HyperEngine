@@ -1,9 +1,10 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Texture.h"
 
 namespace hyp
 {
-    class RenderTarget : public Texture
+    class HYP_API RenderTarget : public Texture
     {
         REFLECT_CLASS(RenderTarget);
     public:
@@ -22,6 +23,8 @@ namespace hyp
 
         void setFormat(PixelFormat format) noexcept;
 
+        void setReadbackEnabled(bool enabled) noexcept;
+
         void apply();
 
     private:
@@ -30,7 +33,8 @@ namespace hyp
     private:
         HString mName;
         bool mDirty = false;
+        bool mReadbackEnabled = false;
     };
 
-    template <> Type* Reflection::createType<RenderTarget>();
+    template <> HYP_API Type* Reflection::createType<RenderTarget>();
 }

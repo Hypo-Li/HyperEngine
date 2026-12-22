@@ -4,11 +4,13 @@
 #include "IconsMaterialSymbols.h"
 
 #include <Engine/Input/InputSystem.h>
+#include <Platform/MappedFile.h>
 #include <Platform/Platform.h>
 #include <RenderBase/RenderBackend.h>
 #include <RenderBase/RenderBaseDefines.h>
 
 #include <imgui_freetype.h>
+#include <TextEditor.h>
 #include <backend/imgui_impl_glfw.h>
 
 #include <GLFW/glfw3.h>
@@ -16,7 +18,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <span>
 
@@ -26,6 +30,7 @@ namespace hyp
     {
         bool gGameMouseActive = false;
         bool gGameKeyboardActive = false;
+        bool gGameViewportActive = false;
 
         // 只应在逻辑线程被 InputSystem::tick() 调用——ImGui 的 io 状态只应在逻辑线程读写。
         class ImGuiInputEventHandler : public IInputEventHandler
@@ -39,7 +44,7 @@ namespace hyp
                 case InputEventType::Mouse_Button_Press:
                 case InputEventType::Mouse_Move:
                 case InputEventType::Mouse_Scroll:
-                    return io.WantCaptureMouse && !gGameMouseActive;
+                    return (gGameViewportActive || io.WantCaptureMouse) && !gGameMouseActive;
                 case InputEventType::Key_Press:
                 case InputEventType::Key_Repeat:
                     return io.WantCaptureKeyboard && !gGameKeyboardActive;
@@ -60,6 +65,32 @@ namespace hyp
         std::array<ImGuiDrawDataSnapshot, kMaxFramesInFlight> gSnapshots;
         uint32_t gFlightIndex = 0;
 
+        // 字号都是 FreeType 按行高解释的值, 使用处再乘 dpiScale。
+        constexpr float kLatinFontSize = 18.0f;
+        constexpr float kIconFontSize = 24.0f;
+
+        // 代码编辑器借用 UI 字体画汉字并按 2 列宽排版, 汉字明显宽过这 2 列预留空间就会盖到下一个
+        // 字符上; 当前值使汉字 em 约 15.5px, 填进 2 个等宽列。
+        constexpr float kCjkFontSize = 22.5f;
+
+        // Cascadia Mono 的列宽是 1200/2048 em、行高是 2380/2048 em, 当前值对应一列约 8.3px。
+        constexpr float kMonospaceFontSize = 16.5f;
+
+        // 图标 GlyphOffset.y 的标定点: Latin 16px、图标 24px 时是 6px, 用 freetype-py 复刻 FreeType
+        // 的字形定位逻辑、对 refresh/home/delete/close/settings/link 这 6 个代表性图标实测算出来的,
+        // 不是试出来的。
+        constexpr float kIconOffsetCalibratedLatinSize = 16.0f;
+        constexpr float kIconOffsetCalibratedIconSize = 24.0f;
+        constexpr float kIconOffsetCalibratedY = 6.0f;
+
+        // 让图标中心对齐 Roboto 大写字母高度的中心: 图标中心到图标基线的距离随图标字号线性缩放,
+        // 大写字母高度的一半随 Latin 字号缩放(Roboto 的 sCapHeight 1456、hhea 行高 2400)。
+        constexpr float kRobotoCapHeightPerLine = 1456.0f / 2400.0f;
+        constexpr float kIconGlyphOffsetY =
+            (kIconOffsetCalibratedY + 0.5f * kRobotoCapHeightPerLine * kIconOffsetCalibratedLatinSize)
+                * (kIconFontSize / kIconOffsetCalibratedIconSize)
+            - 0.5f * kRobotoCapHeightPerLine * kLatinFontSize;
+
         float gDpiScale = 1.0f;
         ImFont* gMonospaceFont = nullptr;
 
@@ -68,6 +99,22 @@ namespace hyp
         // constant) need to live somewhere with static storage duration.
         std::vector<ImWchar> gIconGlyphRanges;
         std::vector<ImWchar> gChineseGlyphRanges;
+
+        // 字体数据在图集生命周期内必须一直有效, 映射由它持有到 shutdown()。
+        std::vector<MappedFile> gFontFileMappings;
+
+        // 映射失败时回退成让 ImGui 自己把整个文件读进堆里。
+        ImFont* addFontFromFile(ImFontAtlas* fonts, const std::filesystem::path& path, float sizePixels, ImFontConfig config)
+        {
+            MappedFile mapping;
+            if (!mapping.open(path) || mapping.getSize() > static_cast<size_t>(std::numeric_limits<int>::max()))
+                return fonts->AddFontFromFileTTF(path.string().c_str(), sizePixels, &config);
+
+            config.FontDataOwnedByAtlas = false;
+            ImFont* font = fonts->AddFontFromMemoryTTF(const_cast<void*>(mapping.getData()), static_cast<int>(mapping.getSize()), sizePixels, &config);
+            gFontFileMappings.push_back(std::move(mapping));
+            return font;
+        }
 
         std::vector<std::uint32_t> decodeUtf8Codepoints(const std::string& text)
         {
@@ -162,7 +209,7 @@ namespace hyp
 
         ImFontConfig config;
         config.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
-        std::string fontPath = (resourceDir / "Roboto-Regular.ttf").string();
+        const std::filesystem::path fontPath = resourceDir / "Roboto-Regular.ttf";
 
         // 这里同步预烤的字形范围之后会被锁死(见下面 ImFontFlags_NoLoadGlyphs), 不会再被
         // ImGui 1.92 的动态图集机制在渲染时按需加载——避免逻辑线程光栅化新字形和渲染线程
@@ -175,7 +222,7 @@ namespace hyp
         };
         config.GlyphRanges = kLatinGlyphRanges;
 
-        ImFont* font = io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 16.0f * dpiScale, &config);
+        ImFont* font = addFontFromFile(io.Fonts, fontPath, kLatinFontSize * dpiScale, config);
 
         // MergeMode 合并进同一个 ImFont*——面板画图标跟画普通文字一样直接用 ICON_MS_XXX,
         // 不需要来回 PushFont/PopFont。
@@ -187,17 +234,13 @@ namespace hyp
         // ascent 当基线, 但 Material Symbols 是按自身 ascent/descent 居中设计的、比例跟
         // Roboto 差得远, 不加 GlyphOffset 图标会明显偏上。
         //
-        // 图标单独放大到 24px(Latin 基准是 16px), 图标线条细, 跟正文同尺寸摆在按钮里显得
-        // 偏小。
-        //
-        // GlyphOffset.y = 6px 是用 freetype-py 复刻 FreeType 的字形定位逻辑、对
-        // refresh/home/delete/close/settings/link 这 6 个代表性图标实测算出来的, 不是试出来的。
+        // 图标单独用比 Latin 基准更大的字号, 图标线条细, 跟正文同尺寸摆在按钮里显得偏小。
         ImFontConfig iconConfig;
         iconConfig.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
         iconConfig.MergeMode = true;
-        iconConfig.GlyphOffset = ImVec2(0.0f, 6.0f * dpiScale);
-        iconConfig.GlyphMinAdvanceX = 24.0f * dpiScale;
-        std::string iconFontPath = (resourceDir / "MaterialSymbolsOutlined.ttf").string();
+        iconConfig.GlyphOffset = ImVec2(0.0f, kIconGlyphOffsetY * dpiScale);
+        iconConfig.GlyphMinAdvanceX = kIconFontSize * dpiScale;
+        const std::filesystem::path iconFontPath = resourceDir / "MaterialSymbolsOutlined.ttf";
 
         // ICON_MIN_MS..ICON_MAX_MS 覆盖近一百万个码位, 这里只列出实际用到的十几个图标。
         static constexpr const char* kUsedIconNames[] = {
@@ -210,53 +253,31 @@ namespace hyp
             ICON_MS_LIGHTBULB, ICON_MS_LINK, ICON_MS_SCATTER_PLOT, ICON_MS_SKULL, ICON_MS_SUNNY, ICON_MS_SUNNY_SNOWING,
             ICON_MS_CIRCLE, ICON_MS_FOLDER, ICON_MS_VIDEOCAM, ICON_MS_VRPANO, ICON_MS_WB_TWILIGHT,
             ICON_MS_ACCOUNT_TREE, ICON_MS_FOLDER_OPEN, ICON_MS_TERMINAL, ICON_MS_TUNE, ICON_MS_VIEW_IN_AR,
-            ICON_MS_LOCK, ICON_MS_LOCK_OPEN, ICON_MS_IMAGE, ICON_MS_TEXT_FIELDS,
+            ICON_MS_LOCK, ICON_MS_LOCK_OPEN, ICON_MS_IMAGE, ICON_MS_TEXT_FIELDS, ICON_MS_STICKER, ICON_MS_EDIT, ICON_MS_EDIT_SQUARE,
+            ICON_MS_POLYLINE, ICON_MS_ROUTE, ICON_MS_ARROW_DROP_DOWN, ICON_MS_ARROW_RIGHT, ICON_MS_SETTINGS, ICON_MS_SPEED,
+            ICON_MS_PET_SUPPLIES, ICON_MS_PLUG_CONNECT, ICON_MS_GLOBE, ICON_MS_HUB
         };
         gIconGlyphRanges = loadIconGlyphRanges(kUsedIconNames);
         iconConfig.GlyphRanges = gIconGlyphRanges.data();
-        io.Fonts->AddFontFromFileTTF(iconFontPath.c_str(), 24.0f * dpiScale, &iconConfig);
+        addFontFromFile(io.Fonts, iconFontPath, kIconFontSize * dpiScale, iconConfig);
 
         // 不需要 GlyphOffset: 中文字体的竖直度量是按跟拉丁文混排对齐设计的, 不像 Material
         // Symbols 那样按自身 ascent/descent 居中。
-        //
-        // 字号比 Latin 基准大一圈(20px vs 16px)——同样像素高度下汉字笔画密度更高, 视觉上
-        // 显得更小。
         ImFontConfig cjkConfig;
         cjkConfig.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
         cjkConfig.MergeMode = true;
-        std::string cjkFontPath = (resourceDir / "NotoSansSC-Regular.ttf").string();
+        const std::filesystem::path cjkFontPath = resourceDir / "NotoSansSC-Regular.ttf";
         gChineseGlyphRanges = loadChineseGlyphRanges(resourceDir / "cns_common_char.txt");
         cjkConfig.GlyphRanges = gChineseGlyphRanges.data();
-        io.Fonts->AddFontFromFileTTF(cjkFontPath.c_str(), 20.0f * dpiScale, &cjkConfig);
+        addFontFromFile(io.Fonts, cjkFontPath, kCjkFontSize * dpiScale, cjkConfig);
 
         // 独立的 ImFont*(不是 MergeMode 合进 font), 用的地方(TextEditor)自己
         // PushFont/PopFont 切过去。
         ImFontConfig monospaceConfig;
         monospaceConfig.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
-        monospaceConfig.SizePixels = 13.0f * dpiScale; // ImGui 默认字体历史上的基准尺寸
-
-        ImFont* monospaceFont = nullptr;
-        float monospaceSizePixels = monospaceConfig.SizePixels;
-#ifdef _WIN32
-        const char* windowsDir = std::getenv("WINDIR");
-        std::filesystem::path consolasPath = std::filesystem::path(windowsDir ? windowsDir : R"(C:\Windows)") / "Fonts" / "consola.ttf";
-        if (std::filesystem::exists(consolasPath))
-        {
-            monospaceSizePixels = 15.0f * dpiScale;
-            monospaceFont = io.Fonts->AddFontFromFileTTF(consolasPath.string().c_str(), monospaceSizePixels, &monospaceConfig);
-        }
-#endif
-        if (!monospaceFont)
-            monospaceFont = io.Fonts->AddFontDefault(&monospaceConfig);
+        const std::filesystem::path monospaceFontPath = resourceDir / "CascadiaMono-Regular.otf";
+        ImFont* monospaceFont = addFontFromFile(io.Fonts, monospaceFontPath, kMonospaceFontSize * dpiScale, monospaceConfig);
         gMonospaceFont = monospaceFont;
-
-        // 放大比例不能太大: 排版按 CodePoint::isEastAsian() 把汉字算作 2 列宽, 字形明显
-        // 宽过这 2 列预留空间就会盖到下一个字符上。
-        ImFontConfig monospaceCjkConfig;
-        monospaceCjkConfig.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
-        monospaceCjkConfig.MergeMode = true;
-        monospaceCjkConfig.GlyphRanges = gChineseGlyphRanges.data();
-        io.Fonts->AddFontFromFileTTF(cjkFontPath.c_str(), monospaceSizePixels * 1.5f, &monospaceCjkConfig);
 
         // 不用 io.Fonts->Build() 预烤: 它的 legacy 全烤分支会标记 PreloadedAllGlyphsRanges,
         // 但这个标记跟随后 ImGuiBackend::initRenderer() 置位的 RendererHasTextures 同时为
@@ -282,6 +303,8 @@ namespace hyp
             font->Flags |= ImFontFlags_NoLoadGlyphs | ImFontFlags_LockBakedSizes;
         }
 
+        TextEditor::SetCjkFont(font);
+
         // 等宽字体是独立的 ImFont*, 要单独走一遍同样的强制预烤 + 锁。
         //
         // U+2026 不在 kLatinGlyphRanges 覆盖范围内, 但 TextEditor 折叠代码块时会用
@@ -297,9 +320,6 @@ namespace hyp
                 for (unsigned int c = ranges[0]; c <= ranges[1]; ++c)
                     baked->FindGlyph(static_cast<ImWchar>(c));
             for (const ImWchar* ranges = kMonospaceExtraGlyphRanges; ranges[0]; ranges += 2)
-                for (unsigned int c = ranges[0]; c <= ranges[1]; ++c)
-                    baked->FindGlyph(static_cast<ImWchar>(c));
-            for (const ImWchar* ranges = gChineseGlyphRanges.data(); ranges[0]; ranges += 2)
                 for (unsigned int c = ranges[0]; c <= ranges[1]; ++c)
                     baked->FindGlyph(static_cast<ImWchar>(c));
             monospaceFont->Flags |= ImFontFlags_NoLoadGlyphs | ImFontFlags_LockBakedSizes;
@@ -329,18 +349,21 @@ namespace hyp
 
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
+        gFontFileMappings.clear();
     }
 
-    void ImGuiFrontend::setGameInputActive(bool mouse, bool keyboard)
+    void ImGuiFrontend::setGameInputActive(bool mouse, bool keyboard, bool gameViewportActive)
     {
         gGameMouseActive |= mouse;
         gGameKeyboardActive |= keyboard;
+        gGameViewportActive |= gameViewportActive;
     }
 
     void ImGuiFrontend::beginFrame()
     {
         gGameMouseActive = false;
         gGameKeyboardActive = false;
+        gGameViewportActive = false;
 
         // ImGuiBackend::initRenderer() 必须在第一次 beginFrame() 之前就成功完成——只有
         // "设备不支持所需特性"(比如 Vulkan 没有 dynamic rendering)这一种情况会让

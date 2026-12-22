@@ -1,8 +1,9 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Memory.h"
 
 #include <Core/Common/HString.h>
-#include <Core/Common/Refable.h>
+#include <Core/Common/RefCounted.h>
 #include <Core/Common/EnumBitwise.h>
 #include <Core/Math/Vector.h>
 
@@ -28,16 +29,12 @@ namespace hyp::rhi
         RGBA8_SINT,
         RGBA8_SRGB,
         BGRA8_UNORM,
-        BGRA8_SNORM,
-        BGRA8_UINT,
-        BGRA8_SINT,
         BGRA8_SRGB,
 
-        A2RGB10_UNORM_PACK32,
-        A2BGR10_UNORM_PACK32,
+        RGB10A2_UNORM,
 
-        B10G11R11_UFLOAT_PACK32,
-        E5B9G9R9_UFLOAT_PACK32,
+        RG11B10_UFLOAT,
+        RGB9E5_UFLOAT,
 
         R16_UNORM,
         R16_SNORM,
@@ -127,15 +124,29 @@ namespace hyp::rhi
         uint32_t layerCount;
     };
 
+    enum class TextureUsage
+    {
+        None = 0,
+        Transfer_Src = 1 << 0,
+        Transfer_Dst = 1 << 1,
+        Sampled = 1 << 2,
+        Storage = 1 << 3,
+        Color_Attachment = 1 << 4,
+        Depth_Stencil_Attachment = 1 << 5,
+    };
+    ENABLE_ENUM_CLASS_BITWISE(TextureUsage)
+
     struct TextureViewDesc
     {
         TextureViewType type;
         TextureFormat format;
         TextureRange range;
+        // None 表示沿用纹理的 usage
+        TextureUsage usage = TextureUsage::None;
     };
 
     class Texture;
-    class TextureView : public Refable
+    class HYP_API TextureView : public RefCounted
     {
         friend class Texture;
     public:
@@ -198,18 +209,6 @@ namespace hyp::rhi
         Texture_2D_Array,
     };
 
-    enum class TextureUsage
-    {
-        None = 0,
-        Transfer_Src = 1 << 0,
-        Transfer_Dst = 1 << 1,
-        Sampled = 1 << 2,
-        Storage = 1 << 3,
-        Color_Attachment = 1 << 4,
-        Depth_Stencil_Attachment = 1 << 5,
-    };
-    ENABLE_ENUM_CLASS_BITWISE(TextureUsage)
-
     struct TextureDesc
     {
         TextureType type = TextureType::Texture_2D;
@@ -219,10 +218,12 @@ namespace hyp::rhi
         uint32_t layerCount = 1;
         uint8_t samples = 1;
         TextureUsage usage = TextureUsage::None;
+        // 除 format 外还允许创建视图的格式, Undefined 表示只允许 format 本身
+        TextureFormat viewFormat = TextureFormat::Undefined;
     };
 
     class Device;
-    class Texture : public Refable
+    class Texture : public RefCounted
     {
         friend class TextureView;
         friend class Device;
@@ -251,9 +252,9 @@ namespace hyp::rhi
         // 派生类实现 createViewImpl(), 这里统一打一个 unique id 再返回——调用方(TransientResources
         // 的 acquireSubTexture() 这类靠"资源是不是变了"做增量更新判断的代码)不需要各自记得去
         // setUniqueId(), 只要是从这个入口拿到的 TextureView 就一定带着 ID。
-        TRef<TextureView> createView(const TextureViewDesc& desc)
+        TRefCountPtr<TextureView> createView(const TextureViewDesc& desc)
         {
-            TRef<TextureView> view = createViewImpl(desc);
+            TRefCountPtr<TextureView> view = createViewImpl(desc);
             view->setUniqueId(nextViewUniqueId());
             return view;
         }
@@ -280,7 +281,7 @@ namespace hyp::rhi
         }
 
     protected:
-        virtual TRef<TextureView> createViewImpl(const TextureViewDesc& desc) = 0;
+        virtual TRefCountPtr<TextureView> createViewImpl(const TextureViewDesc& desc) = 0;
 
         void incViewCount() noexcept
         {
@@ -333,9 +334,14 @@ namespace hyp::rhi
         return format == TextureFormat::S8_UINT;
     }
 
+    inline bool isCompressedFormat(TextureFormat format)
+    {
+        return format >= TextureFormat::BC1_RGB_UNORM && format <= TextureFormat::BC7_SRGB;
+    }
+
     TextureAspect getFormatAspect(TextureFormat format);
 
-    TextureViewDesc makeTextureDefaultViewDesc(const TextureDesc& textureDesc);
+    HYP_API TextureViewDesc makeTextureDefaultViewDesc(const TextureDesc& textureDesc);
 
     struct TextureFormatBlockInfo
     {

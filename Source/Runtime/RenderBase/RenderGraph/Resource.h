@@ -1,6 +1,6 @@
 #pragma once
-#include "DAG.h"
-#include "TransientResources.h"
+#include <RenderBase/RenderGraph/DAG.h>
+#include <RenderBase/RenderGraph/TransientResources.h>
 
 #include <Core/Memory/Allocator.h>
 
@@ -113,7 +113,7 @@ namespace hyp::rg
     private:
         BufferKey mKey;
         uint32_t mMaxUnusedFrames;
-        TRef<PhysicalResource> mPhysicalResource;
+        TRefCountPtr<PhysicalResource> mPhysicalResource;
         ArenaVector<BufferAccessRecord> mAccessRecords;
     };
 
@@ -168,7 +168,7 @@ namespace hyp::rg
     private:
         TextureKey mKey;
         uint32_t mMaxUnusedFrames;
-        TRef<PhysicalResource> mPhysicalResource;
+        TRefCountPtr<PhysicalResource> mPhysicalResource;
         rhi::ResourceState mDefaultState = rhi::ResourceState::None;
         ArenaVector<TextureAccessRecord> mAccessRecords;
     };
@@ -213,7 +213,7 @@ namespace hyp::rg
         uint16_t mTextureResourceId;
         TextureResource* mTextureResource;
         SubTextureKey mKey;
-        TRef<PhysicalResource> mPhysicalResource;
+        TRefCountPtr<PhysicalResource> mPhysicalResource;
     };
 
     template <typename RESOURCE>

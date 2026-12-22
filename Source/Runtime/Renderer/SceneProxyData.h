@@ -59,15 +59,23 @@ namespace hyp
         uint32_t cardRangeSlotBase;
         uint32_t boneMatrixRangeBase;
         uint32_t prevBoneMatrixRangeBase;
-        uint32_t sectionTableBase;
+        uint32_t padding;
+        uint32_t splineIntervalBase;
+        uint32_t flags; // MeshInstanceFlags
     };
+
+    enum class MeshInstanceFlags : uint32_t
+    {
+        None = 0,
+        Global_Distance_Field_Candidate = 1u << 0,
+        Global_Distance_Field_Dynamic = 1u << 1,
+    };
+    ENABLE_ENUM_CLASS_BITWISE(MeshInstanceFlags)
 
     inline constexpr uint32_t kInvalidBoneMatrixRangeBase = 0xFFFFFFFFu;
-    inline constexpr uint32_t kInvalidSectionTableBase = 0xFFFFFFFFu;
+    inline constexpr uint32_t kInvalidSplineIntervalBase = 0xFFFFFFFFu;
 
-    struct MeshSectionEntry
-    {
-        uint32_t geometryId; // 没有 Geometry(纯顶点拉取)时为 0
-        uint32_t materialId;
-    };
+    // 保留 Resolve 测试代码使用的 section / primitive 布局。
+    inline constexpr uint32_t kVisBufferSectionIndexBits = 8;
+    inline constexpr uint32_t kVisBufferPrimitiveIdBits = 32 - kVisBufferSectionIndexBits;
 }

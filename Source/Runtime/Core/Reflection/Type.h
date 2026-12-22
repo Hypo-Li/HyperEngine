@@ -1,4 +1,6 @@
 #pragma once
+#include <Core/Common/Api.h>
+#include <cstdint>
 #include <type_traits>
 #include "../Common/HString.h"
 
@@ -9,7 +11,7 @@ namespace hyp
         { a == b } -> std::convertible_to<bool>;
     };
 
-    class Type
+    class HYP_TYPE_API Type
     {
     public:
         enum class Kind
@@ -35,6 +37,10 @@ namespace hyp
         {
             return mKind;
         }
+
+        // 判断值类型内部是否可能包含 Object 强引用；判断字段自身是否为引用时应先检查 Kind::Class。
+        // 不得用于判断 Object 实例是否需要展开，Object 实例始终通过 visitObjectReferences() 枚举。
+        virtual bool hasObjectReferences() const { return false; }
 
         virtual void construct(void* instance) const = 0;
 

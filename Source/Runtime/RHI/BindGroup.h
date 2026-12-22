@@ -4,7 +4,7 @@
 #include "Texture.h"
 #include "Sampler.h"
 
-#include <Core/Common/Refable.h>
+#include <Core/Common/RefCounted.h>
 
 namespace hyp::rhi
 {
@@ -113,7 +113,7 @@ namespace hyp::rhi
         }
     };
 
-    class BindGroupLayout : public Refable
+    class BindGroupLayout : public RefCounted
     {
     public:
         BindGroupLayout(Device& device, std::span<const BindGroupLayoutEntry> entries)
@@ -155,7 +155,7 @@ namespace hyp::rhi
         std::span<const Sampler* const> samplers;
     };
 
-    class BindGroup : public Refable
+    class BindGroup : public RefCounted
     {
     public:
         BindGroup(const Device& device, const BindGroupLayout& layout) :

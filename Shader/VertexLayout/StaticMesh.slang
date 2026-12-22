@@ -3,44 +3,25 @@
 #include <Common/Binding.slang>
 #include <VertexLayout/VertexInput.slang>
 
-// draw-call 内实例号(SV_InstanceID)到 meshInstanceIndex 的重映射表, 每个 draw pass 当帧重建当帧读
-[[vk::binding(1, 3)]]
-StructuredBuffer<uint> sIndices;
+#define DRAW_BINDING_COUNT 3
 
-[[vk::binding(2, 3)]]
-StructuredBuffer<MeshInstanceData> sMeshInstanceData;
-
-uint getInstanceIndex(in VSInput vsi)
-{
-    return sMeshInstanceData[sIndices[vsi.instanceID]].instanceIndex;
-}
-
-VertexGeometry getVertexGeometry(in VSInput vsi)
+[ForceInline]
+VertexGeometry getVertexGeometry<S : IVertexSource>(S src, uint vertexIndex = 0)
 {
     VertexGeometry geo;
-#if VERTEX_HAS_POSITION
-    geo.position = vsi.position;
-#else
-    geo.position = float3(0);
-#endif
-#if VERTEX_HAS_NORMAL
-    geo.normal = vsi.normal;
-#else
-    geo.normal = float3(0, 0, 1);
-#endif
-#if VERTEX_HAS_TANGENT
-    geo.tangent = vsi.tangent;
-#else
-    geo.tangent = float4(1, 0, 0, 1);
-#endif
+    geo.position = src.loadPosition(vertexIndex);
+    geo.normal = src.loadNormal(vertexIndex);
+    geo.tangent = src.loadTangent(vertexIndex);
     return geo;
 }
 
-float3 getPrevPosition(in VSInput vsi)
+[ForceInline]
+float3 getPrevPosition<S : IVertexSource>(S src, uint vertexIndex = 0)
 {
-#if VERTEX_HAS_POSITION
-    return vsi.position;
-#else
-    return float3(0);
-#endif
+    return src.loadPosition(vertexIndex);
+}
+
+MaterialOutput makeMaterialOutput(in MaterialInput mi)
+{
+    return MaterialOutput();
 }

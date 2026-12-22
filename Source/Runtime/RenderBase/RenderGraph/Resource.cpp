@@ -1,5 +1,5 @@
-#include "Resource.h"
-#include "RenderGraph.h"
+#include <RenderBase/RenderGraph/Resource.h>
+#include <RenderBase/RenderGraph/RenderGraph.h>
 
 namespace hyp::rg
 {

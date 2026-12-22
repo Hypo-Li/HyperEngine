@@ -22,7 +22,7 @@ Texture2D<float4> RayBuffer;
 Texture2D<float> RayDepth;
 
 [[vk::binding(2, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(3, 2)]]
 DepthTexture2D SceneDepthImage;
@@ -35,7 +35,7 @@ Texture2D<float2> SceneHZBImage;
 Texture2D<float4> VelocityImage;
 
 [[vk::binding(6, 2)]]
-Texture2D<float4> TAAHistoryColor;
+Texture2D<float4> SceneColorHistory;
 
 [[vk::binding(7, 2)]]
 Texture2D<float> SceneDepthHistory;
@@ -212,7 +212,7 @@ bool sampleSceneColorAtHit(float3 hitViewPosition, float3 hitNormalWS, float noi
     float2 halfTexel = 0.5 * viewData.resolution.zw;
     float2 historyColorUV = clamp(hitHistoryUV, halfTexel, 1.0 - halfTexel);
     float preExposureCorrection = getPreExposure(viewData) / max(viewData.prevPreExposure, 0.0001);
-    lighting = TAAHistoryColor.SampleLevel(PointClampSampler, historyColorUV, 0.0).rgb * preExposureCorrection;
+    lighting = SceneColorHistory.SampleLevel(PointClampSampler, historyColorUV, 0.0).rgb * preExposureCorrection;
     return true;
 }
 
@@ -303,7 +303,7 @@ void ComputeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
     float screenTraceDistance = 0.0;
     if ((PC.traceFlags & kReflectionTraceFlagScreenTraceEnabled) != 0)
     {
-        float3 normalWS = decodeGBufferNormal(GbufferAImage[pixel].x);
+        float3 normalWS = decodeGBufferNormal(GbufferAImage[pixel]);
         float3 normalVS = mul(normalWS, uViewData.worldToViewRot);
         float3 rayDirVS = mul(rayDirWS, uViewData.worldToViewRot);
 
@@ -361,7 +361,7 @@ void ComputeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
                     float2 halfTexel = 0.5 * uViewData.resolution.zw;
                     float2 historyColorUV = clamp(hitHistoryUV, halfTexel, 1.0 - halfTexel);
                     float preExposureCorrection = getPreExposure(uViewData) / max(uViewData.prevPreExposure, 0.0001);
-                    float3 lighting = TAAHistoryColor.SampleLevel(PointClampSampler, historyColorUV, 0.0).rgb * preExposureCorrection;
+                    float3 lighting = SceneColorHistory.SampleLevel(PointClampSampler, historyColorUV, 0.0).rgb * preExposureCorrection;
                     writeReflectionTrace(pixel, clampReflectionRayIntensity(lighting), hitDistance, true);
                     return;
                 }
@@ -378,7 +378,7 @@ void ComputeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
 
         GlobalDistanceFieldCascadeInfo cascades[kGlobalDistanceFieldCascadeCount];
         for (uint i = 0; i < uint(kGlobalDistanceFieldCascadeCount); ++i)
-            cascades[i] = globalDistanceFieldCascadeInfoAtIndex(uViewData.cameraOrigin, i);
+            cascades[i] = globalDistanceFieldCascadeInfoAtIndex(GdfIndirection, i);
 
         float meshSDFNearFieldStart = max(kMeshSDFSurfaceBias, screenTraceDistance);
         if (meshSDFNearFieldStart < kTraceMeshSDFsDistance)
@@ -473,7 +473,7 @@ void ComputeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
                             float2 halfTexel = 0.5 * uViewData.resolution.zw;
                             distantHitHistoryUV = clamp(distantHitHistoryUV, halfTexel, 1.0 - halfTexel);
                             float preExposureCorrection = getPreExposure(uViewData) / max(uViewData.prevPreExposure, 0.0001);
-                            float3 lighting = TAAHistoryColor.SampleLevel(PointClampSampler, distantHitHistoryUV, 0.0).rgb
+                            float3 lighting = SceneColorHistory.SampleLevel(PointClampSampler, distantHitHistoryUV, 0.0).rgb
                                 * preExposureCorrection;
 
                             // UE 这条路径不知道真实命中距离, 沿用最大追踪距离当占位(跟 GDF miss 时的写法一致)

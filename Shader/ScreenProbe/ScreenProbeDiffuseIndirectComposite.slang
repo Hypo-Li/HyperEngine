@@ -7,7 +7,7 @@
 #include "ScreenProbeShortRangeAOCommon.slang"
 
 [[vk::binding(0, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(1, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -17,6 +17,8 @@ Texture2D<float4> GbufferCImage;
 
 [[vk::binding(3, 2)]]
 Texture2D<float4> GbufferDImage;
+[[vk::binding(11, 2)]]
+Texture2D<uint> GbufferEImage;
 
 [[vk::binding(4, 2)]]
 DepthTexture2D SceneDepthImage;
@@ -29,6 +31,9 @@ Texture2D<uint> ShortRangeAOTexture;
 
 [[vk::binding(7, 2)]]
 Texture2D<float4> RoughSpecularIndirect;
+
+[[vk::binding(12, 2)]]
+Texture2D<float4> SheenIndirect;
 
 [[vk::binding(8, 2)]]
 Texture2D<float4> SpecularIndirect;
@@ -72,11 +77,12 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
     fragPosVS *= 1.0 / fragPosVS.w;
     float3 viewDirWS = mul(uViewData.worldToViewRot, normalize(-fragPosVS.xyz));
 
-    uint2 gbufferA = GbufferAImage[screenCoord];
+    float4 gbufferA = GbufferAImage[screenCoord];
     float4 gbufferB = GbufferBImage[screenCoord];
     float4 gbufferC = GbufferCImage[screenCoord];
     float4 gbufferD = GbufferDImage[screenCoord];
-    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, viewDirWS);
+    uint gbufferE = GbufferEImage[screenCoord];
+    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, gbufferE, viewDirWS);
     if (sp.shadingModel == ShadingModel::Unlit)
         return float4(0, 0, 0, 1);
 
@@ -86,8 +92,6 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
     float noV = saturate(dot(sp.clearCoatNormalWS, viewDirWS));
 
     float3 diffuseColor = sp.albedo;
-    if (sp.shadingModel == ShadingModel::Cloth)
-        diffuseColor += sp.fuzzColor * sp.clothAmount;
 
     float3 specularColor = sp.F0;
     if (isClearCoat)
@@ -130,5 +134,13 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
         specularLighting *= envBRDFFadingF90(specularColor, dfg);
     }
 
+    if (sp.shadingModel == ShadingModel::Sheen)
+    {
+        float sheenAlbedo = DfgLut.SampleLevel(LutSampler, float2(noV, sp.sheenRoughness), 0.0).b;
+        float scale = sheenBaseScale(sp.sheenColor, sheenAlbedo);
+        diffuseLighting *= scale;
+        float sheenOcclusion = calculateSpecularOcclusion(sp.normalWS, sp.sheenRoughness, ao, viewDirWS, bentNormal);
+        specularLighting = specularLighting * scale + SheenIndirect[pixel].rgb * sp.sheenColor * sheenAlbedo * sheenOcclusion;
+    }
     return float4(diffuseLighting + specularLighting, 1);
 }

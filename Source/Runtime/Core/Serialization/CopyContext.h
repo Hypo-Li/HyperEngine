@@ -1,5 +1,7 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../Object/Object.h"
+#include "../Object/GarbageCollector.h"
 
 #include <span>
 #include <unordered_map>
@@ -19,7 +21,7 @@ namespace hyp
     // 2. 填充阶段(Copier::populate): 对每个副本, 把原对象的属性值搬过来; 遇到 Object 引用时用
     //    findCopy() 查表决定是重定向到副本还是保留指向原对象——这个查询能拿到正确结果,
     //    前提就是扫描阶段已经把所有该分配的身份都分配完了。
-    class CopyContext
+    class HYP_API CopyContext
     {
     public:
         // 已经登记过 original 就直接返回对应副本(isNew = false); 否则按 original 的实际
@@ -37,14 +39,19 @@ namespace hyp
         // 结果决定该重定向还是保留原值, Deep 引用应该总能查到(扫描阶段已经保证)。
         Object* findCopy(Object* original) const;
 
+        void setSourceScope(Object* sourceScope) noexcept { mSourceScope = sourceScope; }
+        Object* getSourceScope() const noexcept { return mSourceScope; }
+
         // 返回自上一次调用以来新分配的原对象(按分配顺序), 并把内部游标前移到末尾——
         // Copier::finalizeAll() 靠这个只处理自己还没处理过的那一段, 不会把之前已经处理过的
         // 对象重复处理一遍。
         std::span<Object* const> takeNewlyAllocated();
 
     private:
-        std::unordered_map<Object*, TRef<Object>> mCopies;
+        NoGCGuard mNoGCGuard{ GarbageCollector::get() };
+        std::unordered_map<Object*, Object*> mCopies;
         std::vector<Object*> mAllocationOrder;
         size_t mConsumedCount = 0;
+        Object* mSourceScope = nullptr;
     };
 }

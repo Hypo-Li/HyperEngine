@@ -1,22 +1,26 @@
 #pragma once
-#include "RenderCommandQueue.h"
-#include "GlobalBindings.h"
-#include "BindlessRegistry.h"
-#include "DeferredTaskQueue.h"
-#include "PrepareQueue.h"
-#include "StagingAllocator.h"
-#include "RenderTagRegistry.h"
-#include "Shader.h"
-#include "PipelineCache.h"
-#include "BindGroupLayoutCache.h"
-#include "SamplerCache.h"
-#include "DefaultResources.h"
-#include "DistanceFieldBrickAtlas.h"
-#include "RangeTable.h"
-#include "TextureClearer.h"
+#include <Core/Common/Api.h>
+#include <RenderBase/Profiling/FrameTiming.h>
+#include <RenderBase/RenderCommandQueue.h>
+#include <RenderBase/GpuResource/GlobalBindings.h>
+#include <RenderBase/GpuResource/BindlessRegistry.h>
+#include <RenderBase/DeferredTaskQueue.h>
+#include <RenderBase/Proxy/PrepareQueue.h>
+#include <RenderBase/GpuResource/StagingAllocator.h>
+#include <RenderBase/Shader/RenderTagRegistry.h>
+#include <RenderBase/Shader/Shader.h>
+#include <RenderBase/Shader/PipelineCache.h>
+#include <RenderBase/GpuResource/BindGroupLayoutCache.h>
+#include <RenderBase/GpuResource/SamplerCache.h>
+#include <RenderBase/GpuResource/DefaultResources.h>
+#include <RenderBase/GpuResource/DistanceFieldBrickAtlas.h>
+#include <RenderBase/GpuResource/RangeTable.h>
+#include <RenderBase/GpuResource/TextureClearer.h>
+#include <RenderBase/GpuResource/TextureMipGenerator.h>
 
 #include <Platform/Window.h>
 #include <RHI/Context.h>
+#include <RHI/Memory.h>
 
 #include <filesystem>
 #include <memory>
@@ -27,9 +31,15 @@
 
 namespace hyp
 {
+    struct RenderProfileSnapshot
+    {
+        rhi::DeviceMemoryStats deviceMemory;
+        StagingAllocatorStats staging;
+    };
+
     using MeshShapeDataTable = TRangeTable<uint32_t>;
 
-    class RenderBackend
+    class HYP_API RenderBackend
     {
     public:
         RenderBackend(const Window& window, rhi::Backend rhiBackend, const std::filesystem::path& shaderDir, const std::filesystem::path& resourceDir);
@@ -112,9 +122,20 @@ namespace hyp
             return mStagingAllocator;
         }
 
+        // 只能在渲染线程调用: 里面读的 StagingAllocator 等池不是线程安全的
+        RenderProfileSnapshot collectProfileSnapshot();
+
+        // 只能在渲染线程调用
+        RenderTimingSnapshot collectTimingSnapshot();
+
         TextureClearer& getTextureClearer() noexcept
         {
             return mTextureClearer;
+        }
+
+        TextureMipGenerator& getTextureMipGenerator() noexcept
+        {
+            return mTextureMipGenerator;
         }
 
         // 稀疏体素数据(目前只有 Mesh 的距离场 brick)跨网格共享的物理存储池——见
@@ -175,6 +196,7 @@ namespace hyp
         BindlessRegistry mBindlessRegistry;
         GlobalBindings mGlobalBindings;
         TextureClearer mTextureClearer;
+        TextureMipGenerator mTextureMipGenerator;
         StagingAllocator mStagingAllocator;
         DistanceFieldBrickAtlas mMeshDistanceFieldBrickAtlas;
         MeshShapeDataTable mMeshShapeDataTable;

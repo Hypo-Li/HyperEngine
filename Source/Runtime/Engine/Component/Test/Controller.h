@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../../Framework/Component.h"
 #include "../Collider/Collider.h"
 
@@ -31,5 +32,5 @@ namespace hyp
         float mPitch = 0.0f;
     };
 
-    template <> Type* Reflection::createType<Controller>();
+    template <> HYP_API Type* Reflection::createType<Controller>();
 }

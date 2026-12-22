@@ -119,8 +119,9 @@ namespace hyp::vk
         T timelineSemaphore = DefaultValue;
         T separateDepthStencilLayouts = DefaultValue;
         T maintenance1 = DefaultValue;
+        T maintenance2 = DefaultValue;
         T storageBufferStorageClass = DefaultValue;
-        // MASKED 材质分支的 discard(见 EditorPick.slang/ShadowDepth.slang)被 Slang 编译成
+        // MASKED 材质分支的 discard(见 HitTest.slang/ShadowDepth.slang)被 Slang 编译成
         // SPIR-V 的 OpDemoteToHelperInvocation, 没有不用这个指令的退路, 所以是必选项, 不是
         // lineRasterization 那种可以静默关掉的可选特性
         T shaderDemoteToHelperInvocation = DefaultValue;
@@ -129,6 +130,7 @@ namespace hyp::vk
         T synchronization2 = DefaultValue;
         T dynamicRendering = DefaultValue;
         T lineRasterization = DefaultValue;
+        T calibratedTimestamps = DefaultValue;
     };
 
     using FeatureRequirements = TFeatures<rhi::FeaturePolicy, rhi::FeaturePolicy::Ignored>;

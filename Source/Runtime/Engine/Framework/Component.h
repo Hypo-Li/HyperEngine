@@ -1,6 +1,8 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <Core/Object/Object.h>
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
+#include <Renderer/RendererDefines.h>
 
 namespace hyp
 {
@@ -15,7 +17,7 @@ namespace hyp
 
     class Entity;
     class Scene;
-    class Component : public Object
+    class HYP_API Component : public Object
     {
         friend class Scene;
         REFLECT_CLASS(Component)
@@ -48,13 +50,16 @@ namespace hyp
 
         virtual void onVisibilityChanged(bool visible);
 
-        // 只在 Scene 从 Stoped 进入 Playing/Paused 这一局游戏会话开始时触发一次——区别于
+        // 只在 Scene 从 Stopped 进入 Playing/Paused 这一局游戏会话开始时触发一次——区别于
         // onRegister(): 编辑模式往场景里加组件也会触发 onRegister, 但不会触发这个。
         virtual void onBeginPlay();
 
         virtual void onTick(float deltaTime);
 
-        // 触发时机与 onBeginPlay() 对称: 会话结束(回到 Stoped)或组件在会话中途被销毁时
+        // 每个到期的固定子步触发一次, 发生在该步物理推进之前。
+        virtual void onFixedTick(float fixedDeltaTime);
+
+        // 触发时机与 onBeginPlay() 对称: 会话结束(回到 Stopped)或组件在会话中途被销毁时
         // 各触发一次, 且都发生在 onUnregister() 之前。此时不保证还能通过 Entity 查到自己或兄弟组件。
         virtual void onEndPlay();
 
@@ -84,7 +89,7 @@ namespace hyp
         TickGroup mTickGroup;
     };
 
-    template <> Type* Reflection::createType<TickGroup>();
+    template <> HYP_API Type* Reflection::createType<TickGroup>();
 
-    template <> Type* Reflection::createType<Component>();
+    template <> HYP_API Type* Reflection::createType<Component>();
 }

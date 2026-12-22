@@ -8,7 +8,7 @@ namespace hyp
     {
         assert(mCopies.find(original) == mCopies.end() &&
             "CopyContext::registerExternalCopy: original 已经登记过副本");
-        mCopies.emplace(original, TRef<Object>(copy));
+        mCopies.emplace(original, copy);
     }
 
     Object* CopyContext::getOrCreateCopy(Object* original, Object* newOwner, bool& isNew)
@@ -17,22 +17,21 @@ namespace hyp
         if (findResult != mCopies.end())
         {
             isNew = false;
-            return findResult->second.get();
+            return findResult->second;
         }
 
         Class* clazz = original->getClass();
-        TRef<Object> copy = createObject(clazz, newOwner);
-        Object* copyPtr = copy.get();
-        mCopies.emplace(original, std::move(copy));
+        Object* copy = createObject(clazz, newOwner);
+        mCopies.emplace(original, copy);
         mAllocationOrder.push_back(original);
         isNew = true;
-        return copyPtr;
+        return copy;
     }
 
     Object* CopyContext::findCopy(Object* original) const
     {
         auto findResult = mCopies.find(original);
-        return findResult != mCopies.end() ? findResult->second.get() : nullptr;
+        return findResult != mCopies.end() ? findResult->second : nullptr;
     }
 
     std::span<Object* const> CopyContext::takeNewlyAllocated()

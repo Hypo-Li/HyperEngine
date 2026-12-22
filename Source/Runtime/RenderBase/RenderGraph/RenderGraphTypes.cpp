@@ -1,4 +1,4 @@
-#include "RenderGraphTypes.h"
+#include <RenderBase/RenderGraph/RenderGraphTypes.h>
 
 #include <Core/Common/Hash.h>
 
@@ -33,6 +33,7 @@ namespace hyp::rg
             desc.layerCount == other.desc.layerCount &&
             desc.samples == other.desc.samples &&
             desc.usage == other.desc.usage &&
+            desc.viewFormat == other.desc.viewFormat &&
             name == other.name)
         {
             return true;
@@ -52,6 +53,7 @@ namespace hyp::rg
         Hash::combine(seed, key.desc.layerCount);
         Hash::combine(seed, key.desc.samples);
         Hash::combine(seed, key.desc.usage);
+        Hash::combine(seed, key.desc.viewFormat);
         Hash::combine(seed, key.name);
         return seed;
     }
@@ -65,6 +67,7 @@ namespace hyp::rg
             desc.range.mipCount == other.desc.range.mipCount &&
             desc.range.baseLayer == other.desc.range.baseLayer &&
             desc.range.layerCount == other.desc.range.layerCount &&
+            desc.usage == other.desc.usage &&
             name == other.name)
         {
             return true;
@@ -82,6 +85,7 @@ namespace hyp::rg
         Hash::combine(seed, key.desc.range.mipCount);
         Hash::combine(seed, key.desc.range.baseLayer);
         Hash::combine(seed, key.desc.range.layerCount);
+        Hash::combine(seed, key.desc.usage);
         Hash::combine(seed, key.name);
         return seed;
     }

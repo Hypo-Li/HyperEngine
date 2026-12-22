@@ -1,11 +1,12 @@
 #pragma once
-#include "RenderGraphTypes.h"
+#include <Core/Common/Api.h>
+#include <RenderBase/RenderGraph/RenderGraphTypes.h>
 
 #include <type_traits>
 
 namespace hyp::rg
 {
-    class TransientResources
+    class HYP_API TransientResources
     {
     public:
         TransientResources(const rhi::Device& device);
@@ -14,11 +15,11 @@ namespace hyp::rg
 
         static constexpr uint32_t kDefaultMaxUnusedFrames = 3;
 
-        TRef<rhi::Buffer> acquireBuffer(const BufferKey& key, uint32_t maxUnusedFrames = kDefaultMaxUnusedFrames);
+        TRefCountPtr<rhi::Buffer> acquireBuffer(const BufferKey& key, uint32_t maxUnusedFrames = kDefaultMaxUnusedFrames);
 
-        TRef<rhi::TextureView> acquireTexture(const TextureKey& key, uint32_t maxUnusedFrames = kDefaultMaxUnusedFrames);
+        TRefCountPtr<rhi::TextureView> acquireTexture(const TextureKey& key, uint32_t maxUnusedFrames = kDefaultMaxUnusedFrames);
 
-        TRef<rhi::TextureView> acquireSubTexture(const rhi::TextureView& texture, const SubTextureKey& key);
+        TRefCountPtr<rhi::TextureView> acquireSubTexture(const rhi::TextureView& texture, const SubTextureKey& key);
 
         uint16_t getPrePassBufferBarrierCount() const noexcept
         {
@@ -90,11 +91,11 @@ namespace hyp::rg
         }
 
     private:
-        static TRef<rhi::Buffer> createBuffer(const rhi::Device& device, const BufferKey& key);
+        static TRefCountPtr<rhi::Buffer> createBuffer(const rhi::Device& device, const BufferKey& key);
 
-        static std::pair<TRef<rhi::Texture>, TRef<rhi::TextureView>> createTexture(const rhi::Device& device, const TextureKey& key);
+        static std::pair<TRefCountPtr<rhi::Texture>, TRefCountPtr<rhi::TextureView>> createTexture(const rhi::Device& device, const TextureKey& key);
 
-        static TRef<rhi::TextureView> createSubTexture(rhi::Texture& texture, const SubTextureKey& key);
+        static TRefCountPtr<rhi::TextureView> createSubTexture(rhi::Texture& texture, const SubTextureKey& key);
 
     private:
         const rhi::Device& mDevice;
@@ -102,7 +103,7 @@ namespace hyp::rg
         template <typename T>
         struct ResourceRecord
         {
-            TRef<T> resource;
+            TRefCountPtr<T> resource;
             uint32_t unusedCount = 0;
             uint32_t maxUnusedFrames;
 
@@ -141,7 +142,7 @@ namespace hyp::rg
 
         using TextureOwnerRecord = ResourceRecord<rhi::Texture>;
 
-        // TextureView 对 Texture 只持裸引用, 存活完全靠这里的 TRef
+        // TextureView 对 Texture 只持裸引用, 存活完全靠这里的 TRefCountPtr
         std::unordered_map<rhi::Texture*, TextureOwnerRecord> mOwnedTextures;
 
         std::vector<rhi::BufferBarrier> mPrePassBufferBarriers;

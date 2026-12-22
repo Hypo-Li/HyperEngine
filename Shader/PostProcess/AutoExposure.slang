@@ -8,6 +8,16 @@ StructuredBuffer<float> Histogram;
 [[vk::binding(1, 2)]]
 RWStructuredBuffer<float4> AutoExposureData;
 
+static const uint kExposureCompensationCurveSampleCount = 128u;
+
+struct ExposureCompensationCurveData
+{
+    float4 samples[32];
+};
+
+[[vk::binding(2, 2)]]
+ConstantBuffer<ExposureCompensationCurveData> ExposureCompensationCurve;
+
 struct AutoExposureConstants
 {
     float histogramScale;
@@ -74,14 +84,16 @@ float computeAverageSceneLuminance()
     return exp2(weightedLogLuminance / retainedWeight);
 }
 
-float adaptExposureDenominator(float current, float target)
+float adaptExposureScale(float current, float target)
 {
     float logCurrent = log2(max(current, 0.0001));
     float logTarget = log2(max(target, 0.0001));
     float difference = logTarget - logCurrent;
 
-    float speed = difference > 0.0 ? PC.exposureSpeedUp : PC.exposureSpeedDown;
-    float exponentialM = difference > 0.0 ? PC.exponentialUpM : PC.exponentialDownM;
+    // A smaller scale darkens the image, which happens when the measured scene becomes
+    // brighter. Keep the existing SpeedUp/SpeedDown meaning while adapting scale directly.
+    float speed = difference < 0.0 ? PC.exposureSpeedUp : PC.exposureSpeedDown;
+    float exponentialM = difference < 0.0 ? PC.exponentialUpM : PC.exponentialDownM;
 
     float deltaTime = clamp(uFrameData.deltaTime, 0.0, 0.1);
     float exponentialFactor = (1.0 - exp2(-deltaTime * speed)) * exponentialM;
@@ -91,6 +103,21 @@ float adaptExposureDenominator(float current, float target)
     float linearResult = logCurrent + clamp(difference, -linearStep, linearStep);
     float adapted = abs(difference) > PC.startDistance ? linearResult : exponentialResult;
     return exp2(adapted);
+}
+
+float sampleExposureCompensationCurve(float sceneLogLuminance)
+{
+    // The CPU samples the curve uniformly over histogramMinEV100..histogramMaxEV100.
+    // The luminanceMax offset cancels out when normalized through the same histogram mapping.
+    float samplePosition = saturate(sceneLogLuminance * PC.histogramScale + PC.histogramBias) *
+        float(kExposureCompensationCurveSampleCount - 1u);
+    uint index0 = uint(floor(samplePosition));
+    uint index1 = min(index0 + 1u, kExposureCompensationCurveSampleCount - 1u);
+    const float4 sample0 = ExposureCompensationCurve.samples[index0 / 4u];
+    const float4 sample1 = ExposureCompensationCurve.samples[index1 / 4u];
+    const float value0 = sample0[index0 % 4u];
+    const float value1 = sample1[index1 % 4u];
+    return lerp(value0, value1, frac(samplePosition));
 }
 
 [shader("compute")]
@@ -116,28 +143,26 @@ void ComputeMain()
         PC.minAverageLuminance,
         PC.maxAverageLuminance);
     float targetExposureDenominator = targetAverageLuminance / kMiddleGrey;
-    float targetExposureScale = PC.exposureCompensationScale /
+    float sceneLogLuminance = log2(max(averageSceneLuminance, 0.0001));
+    float curveCompensationScale = exp2(sampleExposureCompensationCurve(sceneLogLuminance));
+    float totalCompensationScale = PC.exposureCompensationScale * curveCompensationScale;
+    float targetExposureScale = totalCompensationScale /
         max(targetExposureDenominator, 0.0001);
 
-    float adaptedExposureDenominator = targetExposureDenominator;
+    float adaptedExposureScale = targetExposureScale;
     if (PC.forceTarget == 0u)
     {
-        // Adaptation stays entirely on the GPU and therefore uses the immediately previous
-        // adapted value. PC.preExposure is a delayed CPU readback used only to normalize the
-        // current frame's pre-exposed color domain.
+        // Adapt the scale itself: reconstructing a denominator from the previous scale would
+        // incorrectly use this frame's curve compensation for last frame's compensation.
         float oldExposureScale = max(AutoExposureData[0].x, 0.0001);
-        float oldExposureDenominator = PC.exposureCompensationScale / oldExposureScale;
-        adaptedExposureDenominator = adaptExposureDenominator(
-            oldExposureDenominator,
-            targetExposureDenominator);
+        adaptedExposureScale = adaptExposureScale(oldExposureScale, targetExposureScale);
     }
 
-    adaptedExposureDenominator = clamp(
-        adaptedExposureDenominator,
-        PC.minAverageLuminance / kMiddleGrey,
-        PC.maxAverageLuminance / kMiddleGrey);
-    float adaptedExposureScale = PC.exposureCompensationScale /
-        max(adaptedExposureDenominator, 0.0001);
+    float minExposureScale = totalCompensationScale /
+        max(PC.maxAverageLuminance / kMiddleGrey, 0.0001);
+    float maxExposureScale = totalCompensationScale /
+        max(PC.minAverageLuminance / kMiddleGrey, 0.0001);
+    adaptedExposureScale = clamp(adaptedExposureScale, minExposureScale, maxExposureScale);
 
     AutoExposureData[0] = float4(
         adaptedExposureScale,

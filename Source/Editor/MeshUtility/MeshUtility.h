@@ -11,5 +11,7 @@ namespace hyp
         MeshSDFBakeResult bakeDistanceField(StaticMesh* mesh, const MeshSDFBakeParams& params) override;
 
         MeshCardBakeResult bakeCards(StaticMesh* mesh, const MeshCardBakeParams& params) override;
+
+        bool buildMeshletData(StaticMesh* mesh, const MeshletBuildParams& params, vg::PagedGeometry& outGeometry) override;
     };
 }

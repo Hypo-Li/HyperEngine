@@ -1,10 +1,11 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "LocalLight.h"
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 namespace hyp
 {
-    class SpotLight : public LocalLight
+    class HYP_API SpotLight : public LocalLight
     {
         REFLECT_CLASS(SpotLight)
     public:
@@ -46,6 +47,10 @@ namespace hyp
 
         void applyCastShadows() override;
 
+        void applyAttenuationRadius() override;
+
+        void applySourceRadius() override;
+
     private:
         void applyConeAngles();
 
@@ -55,5 +60,5 @@ namespace hyp
         float mOuterConeAngle = 44.0f;
     };
 
-    template <> Type* Reflection::createType<SpotLight>();
+    template <> HYP_API Type* Reflection::createType<SpotLight>();
 }

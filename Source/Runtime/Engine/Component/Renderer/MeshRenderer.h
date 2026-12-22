@@ -1,17 +1,17 @@
 #pragma once
-#include "../../Framework/Component.h"
+#include <Core/Common/Api.h>
+#include "Renderer.h"
 #include "../../Framework/Transform.h"
 #include "../../Mesh/Mesh.h"
 
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 namespace hyp
 {
-    // StaticMeshRenderer/SkeletalMeshRenderer 共享的部分: 挂渲染 Proxy、维护 DrawItems、
-    // 材质槽位覆盖、包围盒/可见性/Mobility 同步渲染代理——这些跟"具体是哪种 Mesh"无关。
-    // Lumen SDF/Card 形状代理只对 StaticMesh 成立, 留在 StaticMeshRenderer 自己那边;
-    // 动画播放只对 SkeletalMeshRenderer 成立, 留在 SkeletalMeshRenderer 自己那边。
-    class MeshRenderer : public Component, public ITransformListener, public IMeshMaterialListener
+    // 各种 MeshRenderer 共享的部分: 维护 DrawItems、材质槽位覆盖、包围盒/可见性/Mobility
+    // 同步渲染代理——这些跟"具体是哪种 Mesh"无关。渲染代理的类型和创建/销毁由子类决定
+    // (createRenderProxy/destroyRenderProxy), 代理专有的操作也留在各自的子类里。
+    class HYP_API MeshRenderer : public Renderer, public ITransformListener, public IMeshMaterialListener, public IMeshGeometryListener
     {
         REFLECT_CLASS(MeshRenderer)
     public:
@@ -31,7 +31,9 @@ namespace hyp
 
         void onMeshMaterialsChanged() override;
 
-        void setOverrideMaterial(uint32_t index, Material* material);
+        void onMeshGeometryChanged(GeometryChangeFlags flags) override;
+
+        virtual void setOverrideMaterial(uint32_t index, Material* material);
 
         uint32_t getOverrideMaterialCount() const noexcept
         {
@@ -60,20 +62,33 @@ namespace hyp
             return mCastShadow;
         }
 
-        Boxd computeWorldBoundingBox();
+        void setReceiveDecals(bool receiveDecals);
 
-        // LOD0 的 submesh 数量——PickPass 的候选收集(逻辑线程)按这个数字给每个 submesh 分配
-        // 一个 pickId, 跟 updateProxyDrawItems() 里 getDrawItemsLOD0() 的下标一一对应。没有
-        // mesh 时返回 0
-        uint32_t getSubmeshCount() const noexcept;
+        bool isReceiveDecals() const noexcept
+        {
+            return mReceiveDecals;
+        }
 
-        MeshRenderProxyHandle getProxyHandle() const noexcept
+        BoxSphereBoundsd computeBounds() override;
+
+        ProxyHandle getProxyHandle() const noexcept
         {
             return mProxyHandle;
         }
 
+        ProxyType getProxyType() const noexcept
+        {
+            return mProxyType;
+        }
+
     protected:
-        // 子类返回自己持有的具体 mesh(TRef<StaticMesh>/TRef<SkeletalMesh> 隐式转 Mesh*)——
+        template <ProxyType PROXY_TYPE>
+        void createRenderProxy();
+
+        template <ProxyType PROXY_TYPE>
+        void destroyRenderProxy();
+
+        // 子类返回自己持有的具体 mesh(StaticMesh*/SkeletalMesh* 隐式转 Mesh*)——
         // 具体 mesh 字段的类型必须留在子类自己的反射属性里(比如编辑器要能把 StaticMeshRenderer
         // 的 Mesh 槽位限制成只能拖 StaticMesh 资产), 不能收到这个共享基类里变成笼统的 Mesh*
         virtual Mesh* getMesh() const noexcept = 0;
@@ -86,19 +101,23 @@ namespace hyp
         void updateProxyDrawItems();
 
     private:
+        void updateProxyBoundingBox();
+
         void attachMeshListener();
 
         void detachMeshListener(Mesh* mesh);
 
     private:
         // 空项表示这个槽位跟随 Mesh 自己的材质
-        std::vector<TRef<Material>> mOverrideMaterials;
+        std::vector<Material*> mOverrideMaterials;
         int8_t mSortOrder = 0;
         bool mCastShadow = true;
+        bool mReceiveDecals = true;
 
         bool mListeningToMesh = false;
-        MeshRenderProxyHandle mProxyHandle;
+        ProxyType mProxyType = ProxyType::Count;
+        ProxyHandle mProxyHandle;
     };
 
-    template <> Type* Reflection::createType<MeshRenderer>();
+    template <> HYP_API Type* Reflection::createType<MeshRenderer>();
 }

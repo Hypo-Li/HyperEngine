@@ -1,11 +1,12 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../Special.h"
 
 namespace hyp
 {
-    class StdString : public Special
+    class HYP_TYPE_API StdString : public Special
     {
-        friend class Reflection;
+        friend struct TSpecialReflector<std::string>;
     public:
         virtual void construct(void* instance) const override
         {
@@ -24,5 +25,11 @@ namespace hyp
 
     private:
         StdString() : Special("std::string", sizeof(std::string), Case::StdString) {}
+    };
+
+    template <>
+    struct TSpecialReflector<std::string>
+    {
+        static Type* create() { return new StdString; }
     };
 }

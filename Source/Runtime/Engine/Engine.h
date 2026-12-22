@@ -1,17 +1,24 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Config.h"
 #include "Context.h"
 #include "Framework/Scene.h"
 #include "Input/InputSystem.h"
 #include "Physics/PhysicsSystem.h"
 #include "Rendering/RenderSystem.h"
+#include "Video/VideoSystem.h"
 
 #include <Core/Asset/AssetManager.h>
+#include <Core/Common/WorkerThreadPool.h>
+#include <Core/Object/GarbageCollector.h>
 #include <Platform/Window.h>
+#include <RenderBase/Profiling/FrameTiming.h>
+
+#include <vector>
 
 namespace hyp
 {
-    class Engine
+    class HYP_API Engine
     {
     public:
         explicit Engine(Context::Environment environment = Context::Environment::Standalone);
@@ -23,12 +30,17 @@ namespace hyp
 
         void setScene(Scene* scene)
         {
+            if (mScene == scene)
+                return;
+            NoGCGuard guard(GarbageCollector::get());
+            GarbageCollector::get().removeRoot(mScene);
             mScene = scene;
+            GarbageCollector::get().addRoot(mScene);
         }
 
         Scene* getScene() const noexcept
         {
-            return mScene.get();
+            return mScene;
         }
 
         void setPreTickCallback(std::function<void(float)> callback)
@@ -45,6 +57,13 @@ namespace hyp
 
         void shutdown();
 
+        void requestTimingCapture() noexcept
+        {
+            mTimingRequested = true;
+        }
+
+        std::vector<LogicThreadFrameTiming> takeLogicTimings();
+
     private:
         void tick(float deltaTime);
 
@@ -55,9 +74,15 @@ namespace hyp
         std::unique_ptr<RenderSystem> mRenderSystem;
         std::unique_ptr<AssetManager> mAssetManager;
         std::unique_ptr<PhysicsSystem> mPhysicsSystem;
-        TRef<Scene> mScene;
+        std::unique_ptr<WorkerThreadPool> mWorkerThreadPool;
+        std::unique_ptr<VideoSystem> mVideoSystem;
+        Scene* mScene = nullptr;
 
         bool mRunning = true;
+        bool mShutdown = false;
+        bool mTimingRequested = false;
+        uint32_t mTickIndex = 0;
+        std::vector<LogicThreadFrameTiming> mLogicTimings;
 
         std::function<void(float)> onPreTick;
         std::function<void()> onPreRender;
@@ -70,5 +95,7 @@ namespace hyp
     template <> inline RenderSystem& Engine::get() noexcept { return *mRenderSystem; }
     template <> inline AssetManager& Engine::get() noexcept { return *mAssetManager; }
     template <> inline PhysicsSystem& Engine::get() noexcept { return *mPhysicsSystem; }
+    template <> inline VideoSystem& Engine::get() noexcept { return *mVideoSystem; }
     template <> inline Config& Engine::get() noexcept { return *mConfig; }
+    template <> inline WorkerThreadPool& Engine::get() noexcept { return *mWorkerThreadPool; }
 }

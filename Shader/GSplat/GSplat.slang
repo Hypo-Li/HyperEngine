@@ -16,6 +16,13 @@ StructuredBuffer<GPUSplatData> sGPUSplatDataBuffer;
 [[vk::binding(1, 2)]]
 StructuredBuffer<uint> VisibleSplatIndexBuffer;
 
+#if GSPLAT_PICK
+[[vk::binding(2, 2)]]
+StructuredBuffer<uint> sPickIdByInstance;
+
+static constexpr float kPickMinOpacity = 0.1;
+#endif
+
 // 新 RHI 的 PrimitiveTopology 没有 Triangle_Fan(WebGPU 不支持),所以这里用 Triangle_Strip 画四边形,
 // 顶点顺序必须是 strip 的 "Z" 字形(左下, 右下, 左上, 右上),不能再用 fan 那种绕一圈的顺序,
 // 否则每个 splat 只会画出四边形里的一个三角形(4 个顶点按 list 只够凑 1 个三角形,第 4 个顶点被丢弃)
@@ -30,11 +37,39 @@ struct V2F
 {
     float4 svPosition : SV_Position;
     float2 quadPosition : TEXCOORD0;
+#if GSPLAT_PICK
+    float opacity : TEXCOORD1;
+#else
     float4 color : TEXCOORD1;
+#endif
 };
 
+#if GSPLAT_PICK
+// 片元入口要把 flat 成员单独声明成参数
+struct PickStageOutput
+{
+    V2F varyings;
+    nointerpolation uint pickId : TEXCOORD2;
+};
+typedef PickStageOutput VertexOutput;
+#else
+typedef V2F VertexOutput;
+#endif
+
+VertexOutput makeVertexOutput(V2F v2f, GPUSplatData splatData)
+{
+#if GSPLAT_PICK
+    PickStageOutput output;
+    output.varyings = v2f;
+    output.pickId = sPickIdByInstance[splatData.instanceIndex];
+    return output;
+#else
+    return v2f;
+#endif
+}
+
 [shader("vertex")]
-V2F VertexMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
+VertexOutput VertexMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 {
     uint splatIndex = VisibleSplatIndexBuffer[instanceID];
     
@@ -42,7 +77,11 @@ V2F VertexMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
 
     V2F v2f;
     v2f.quadPosition = kQuadPositions[vertexID].xy;
+#if GSPLAT_PICK
+    v2f.opacity = unpackUnorm4x8ToFloat(splatData.color).a;
+#else
     v2f.color = unpackUnorm4x8ToFloat(splatData.color);
+#endif
 
     const InstanceData instanceData = sInstanceData[splatData.instanceIndex];
     float4x4 objectToView;
@@ -58,7 +97,7 @@ V2F VertexMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
     if (any(abs(clipSpace.xyz) > float3(1.0)))
     {
         v2f.svPosition = float4(0, 0, 2.0, 1.0);
-        return v2f;
+        return makeVertexOutput(v2f, splatData);
     }
 
     float2 focal = float2(
@@ -107,9 +146,21 @@ V2F VertexMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
         + kQuadPositions[vertexID].y * minorAxis * uViewData.resolution.zw,
         clipSpace.z, 1.0
     );
-    return v2f;
+    return makeVertexOutput(v2f, splatData);
 }
 
+#if GSPLAT_PICK
+[shader("fragment")]
+uint FragmentMain(in V2F v2f, nointerpolation uint pickId : TEXCOORD2) : SV_Target
+{
+    float A = dot(v2f.quadPosition, v2f.quadPosition);
+    if (A > 1.0)
+        discard;
+    if (exp(-A * 4.0) * v2f.opacity <= kPickMinOpacity || pickId == 0)
+        discard;
+    return pickId;
+}
+#else
 [shader("fragment")]
 float4 FragmentMain(in V2F v2f) : SV_Target
 {
@@ -119,3 +170,4 @@ float4 FragmentMain(in V2F v2f) : SV_Target
     float B = exp(-A * 4.0) * v2f.color.a;
     return float4(v2f.color.rgb, B);
 }
+#endif

@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../Special.h"
 
 namespace hyp
@@ -8,7 +9,7 @@ namespace hyp
         using type = T;
     };
 
-    class StdSet : public Special
+    class HYP_TYPE_API StdSet : public Special
     {
     public:
         virtual Type* getElementType() const = 0;
@@ -16,6 +17,11 @@ namespace hyp
         virtual std::vector<const void*> getElementPtrs(const void* instance) const = 0;
         virtual void insertElement(void* instance, const void* element) const = 0;
         virtual void removeElement(void* instance, const void* element) const = 0;
+        virtual bool hasObjectReferences() const override
+        {
+            Type* elementType = getElementType();
+            return elementType->getKind() == Type::Kind::Class || elementType->hasObjectReferences();
+        }
 
     protected:
         StdSet(HString name, size_t size) : Special(name, size, Case::StdSet) {}
@@ -24,7 +30,7 @@ namespace hyp
     template <typename T> requires is_instance_of_v<T, std::set>
     class TStdSet : public StdSet
     {
-        friend class Reflection;
+        friend struct TSpecialReflector<T>;
         using Element = container_traits_t<T>;
     public:
         virtual void construct(void* instance) const override
@@ -86,5 +92,11 @@ namespace hyp
         }
 
         TStdSet() : StdSet(getName(), sizeof(std::set<Element>)) {}
+    };
+
+    template <typename T> requires is_instance_of_v<T, std::set>
+    struct TSpecialReflector<T>
+    {
+        static Type* create() { return new TStdSet<T>; }
     };
 }

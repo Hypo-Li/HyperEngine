@@ -73,6 +73,7 @@ namespace hyp::rhi
         case rhi::TextureFormat::R16_UINT:
         case rhi::TextureFormat::R16_SINT:
         case rhi::TextureFormat::R16_SFLOAT:
+        case rhi::TextureFormat::D16_UNORM:
             return { 1, 1, 2 };
 
 
@@ -82,12 +83,10 @@ namespace hyp::rhi
         case rhi::TextureFormat::RGBA8_SINT:
         case rhi::TextureFormat::RGBA8_SRGB:
         case rhi::TextureFormat::BGRA8_UNORM:
-        case rhi::TextureFormat::BGRA8_SNORM:
-        case rhi::TextureFormat::BGRA8_UINT:
-        case rhi::TextureFormat::BGRA8_SINT:
         case rhi::TextureFormat::BGRA8_SRGB:
-        case rhi::TextureFormat::A2RGB10_UNORM_PACK32:
-        case rhi::TextureFormat::A2BGR10_UNORM_PACK32:
+        case rhi::TextureFormat::RGB10A2_UNORM:
+        case rhi::TextureFormat::RG11B10_UFLOAT:
+        case rhi::TextureFormat::RGB9E5_UFLOAT:
         case rhi::TextureFormat::RG16_UNORM:
         case rhi::TextureFormat::RG16_SNORM:
         case rhi::TextureFormat::RG16_UINT:
@@ -96,6 +95,7 @@ namespace hyp::rhi
         case rhi::TextureFormat::R32_UINT:
         case rhi::TextureFormat::R32_SINT:
         case rhi::TextureFormat::R32_SFLOAT:
+        case rhi::TextureFormat::D32_SFLOAT:
             return { 1, 1, 4 };
 
         case rhi::TextureFormat::RGBA16_UNORM:

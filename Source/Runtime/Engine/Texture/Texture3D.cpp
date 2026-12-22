@@ -2,7 +2,7 @@
 
 #include "../Context.h"
 #include <RenderBase/RenderFrontend.h>
-#include <RenderBase/TextureProxy.h>
+#include <RenderBase/Proxy/TextureProxy.h>
 
 namespace hyp
 {

@@ -58,8 +58,8 @@ namespace hyp::vk
         uint32_t mCurrentImageIndex = 0;
         std::array<VkSemaphore, 2> mImageAvailableSemaphores;
         uint32_t mCurrentImageAvailableSemaphoreIndex = 0;
-        std::vector<TRef<Texture>> mSwapchainTextures;
-        std::vector<TRef<TextureView>> mSwapchainTextureViews;
+        std::vector<TRefCountPtr<Texture>> mSwapchainTextures;
+        std::vector<TRefCountPtr<TextureView>> mSwapchainTextureViews;
         std::vector<VkSemaphore> mRenderFinishedSemaphores;
     };
 }

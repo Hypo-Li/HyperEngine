@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../../Framework/Component.h"
 
 namespace hyp
@@ -14,5 +15,5 @@ namespace hyp
         virtual void onTick(float deltaTime) override;
     };
 
-    template <> Type* Reflection::createType<AutoRotator>();
+    template <> HYP_API Type* Reflection::createType<AutoRotator>();
 }

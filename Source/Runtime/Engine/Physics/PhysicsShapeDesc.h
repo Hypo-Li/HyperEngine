@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "ConvexHull.h"
 #include "../Mesh/StaticMesh.h"
 
@@ -18,14 +19,14 @@ namespace hyp
         float3 halfExtent;
     };
 
-    template <> Type* Reflection::createType<BoxShapeDesc>();
+    template <> HYP_API Type* Reflection::createType<BoxShapeDesc>();
 
     struct SphereShapeDesc
     {
         float radius;
     };
 
-    template <> Type* Reflection::createType<SphereShapeDesc>();
+    template <> HYP_API Type* Reflection::createType<SphereShapeDesc>();
 
     struct CapsuleShapeDesc
     {
@@ -35,7 +36,7 @@ namespace hyp
         float radius;
     };
 
-    template <> Type* Reflection::createType<CapsuleShapeDesc>();
+    template <> HYP_API Type* Reflection::createType<CapsuleShapeDesc>();
 
     struct CylinderShapeDesc
     {
@@ -43,7 +44,7 @@ namespace hyp
         float radius;
     };
 
-    template <> Type* Reflection::createType<CylinderShapeDesc>();
+    template <> HYP_API Type* Reflection::createType<CylinderShapeDesc>();
 
     // 负半空间(x·normal + constant < 0)是实体, 跟 Jolt 的 Plane 类定义一致。
     struct PlaneShapeDesc
@@ -57,17 +58,17 @@ namespace hyp
     // 空引用会直接跳过建 Body, 不会走到这里被 PhysicsScene 消费。
     struct ConvexHullShapeDesc
     {
-        TRef<ConvexHull> hull;
+        ConvexHull* hull = nullptr;
     };
 
-    template <> Type* Reflection::createType<ConvexHullShapeDesc>();
+    template <> HYP_API Type* Reflection::createType<ConvexHullShapeDesc>();
 
     // mesh 为空是合法状态, MeshCollider::onRegister() 遇到空引用会直接跳过建 Body。
     struct MeshShapeDesc
     {
-        TRef<StaticMesh> mesh;
+        StaticMesh* mesh = nullptr;
         uint32_t lodLevel = 0;
     };
 
-    template <> Type* Reflection::createType<MeshShapeDesc>();
+    template <> HYP_API Type* Reflection::createType<MeshShapeDesc>();
 }

@@ -227,7 +227,7 @@ namespace hyp::wgpu
 
             if (!layoutEntry)
             {
-                LOG_ERROR("BindGroupEntry binding %u not found in layout", entry.binding);
+                LOG_ERROR("BindGroupEntry binding {} not found in layout", entry.binding);
                 continue;
             }
 

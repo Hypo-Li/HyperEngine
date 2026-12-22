@@ -1,4 +1,5 @@
 #include "SlangCodeEditor.h"
+#include "TextEditorTreeSitter.h"
 
 #include <HypImGui/ImGuiFrontend.h>
 
@@ -170,53 +171,6 @@ namespace hyp::ed
             return TextEditor::DocPos(line, codePointColumn);
         }
 
-        // Replays changes onto workingText (the text as it was right before this transaction),
-        // producing the SourceEdit list tree-sitter's incremental reparse needs, and mutating
-        // workingText so it ends up matching the real post-transaction text. Each Change's DocPos
-        // coordinates only resolve correctly against the document state as it existed right
-        // before that specific change, so changes must be replayed strictly in order.
-        std::vector<lang::SourceEdit> buildSourceEdits(
-            std::string& workingText,
-            const std::vector<TextEditor::Change>& changes
-        )
-        {
-            std::vector<lang::SourceEdit> edits;
-            edits.reserve(changes.size());
-
-            for (const TextEditor::Change& change : changes)
-            {
-                if (change.insert)
-                {
-                    const BytePosition start = bytePositionForDocPos(workingText, change.start);
-                    workingText.insert(start.byteOffset, change.text);
-                    const BytePosition newEnd = bytePositionForDocPos(workingText, change.end);
-                    edits.push_back(lang::SourceEdit{
-                        static_cast<std::uint32_t>(start.byteOffset),
-                        static_cast<std::uint32_t>(start.byteOffset),
-                        static_cast<std::uint32_t>(newEnd.byteOffset),
-                        start.point,
-                        start.point,
-                        newEnd.point,
-                    });
-                }
-                else
-                {
-                    const BytePosition start = bytePositionForDocPos(workingText, change.start);
-                    const BytePosition oldEnd = bytePositionForDocPos(workingText, change.end);
-                    workingText.erase(start.byteOffset, oldEnd.byteOffset - start.byteOffset);
-                    edits.push_back(lang::SourceEdit{
-                        static_cast<std::uint32_t>(start.byteOffset),
-                        static_cast<std::uint32_t>(oldEnd.byteOffset),
-                        static_cast<std::uint32_t>(start.byteOffset),
-                        start.point,
-                        oldEnd.point,
-                        start.point,
-                    });
-                }
-            }
-            return edits;
-        }
-
         TextEditor::Color semanticColor(lang::SymbolKind kind)
         {
             switch (kind)
@@ -293,7 +247,7 @@ namespace hyp::ed
             // text, the edits can't be trusted, so fall back to an empty list: updateTree()
             // always treats that as "do a full reparse."
             std::string workingText = mPreviousSource;
-            std::vector<lang::SourceEdit> edits = buildSourceEdits(workingText, changes);
+            std::vector<lang::SourceEdit> edits = buildTreeSitterSourceEdits(workingText, changes);
             const std::string currentSource = mEditor.GetText();
             if (workingText != currentSource)
                 edits.clear();
@@ -314,6 +268,11 @@ namespace hyp::ed
         mEditor.SetTextHoverCallback([this](TextEditor::PopupData& data)
         {
             showHoverPopup(data);
+        });
+
+        mEditor.SetTextHoverFilter([this](TextEditor::PopupData& data)
+        {
+            return canShowHoverPopup(data);
         });
 
         resetAnalysis();
@@ -442,23 +401,26 @@ namespace hyp::ed
         }
     }
 
-    void SlangCodeEditor::showHoverPopup(TextEditor::PopupData& data)
+    bool SlangCodeEditor::canShowHoverPopup(TextEditor::PopupData& data)
     {
+        mHoverInfo.reset();
+        mHoverSignature.reset();
+        mHoverBuiltinSignature.reset();
+
         const std::string source = mEditor.GetText();
         const std::string word = mEditor.GetWordAtMousePos(ImGui::GetMousePos());
         const std::size_t byteOffset = byteOffsetForDocPos(source, data.pos);
         const std::optional<lang::SymbolHover> hover =
             word.empty() ? std::nullopt : lang::findSymbolAt(mSymbolIndex, source, byteOffset, word);
 
-        // Go-to-declaration, independent of the hover-tooltip delay below. external symbols (see
+        // Go-to-declaration, independent of whether the tooltip is shown. external symbols (see
         // SymbolHover) come from the preamble, which isn't part of the visible document, so
         // there's nowhere to jump to.
         if (hover && !hover->symbol.external &&
             ImGui::GetIO().KeyCtrl && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
         {
             mEditor.SetCursor(docPosForByteOffset(source, hover->symbol.declaration.startByte));
-            ImGui::CloseCurrentPopup();
-            return;
+            return false;
         }
 
         // Underline the hovered word as a "this is Ctrl+Click-able" affordance, matching the
@@ -477,19 +439,70 @@ namespace hyp::ed
             );
         }
 
+        // Mirror ImGui's BeginItemTooltip() hover timing: the tooltip only unlocks after the
+        // mouse has been stationary for style.HoverStationaryDelay, and then only once the
+        // word has been hovered for style.HoverDelayShort. The 2px threshold matches
+        // ImGui's MouseStationaryTimer tolerance.
         if (data.pos != mHoveredDocPos)
         {
             mHoveredDocPos = data.pos;
             mHoverStartTime = std::chrono::steady_clock::now();
+            mHoverStationaryTime = 0.0f;
         }
+
+        const ImGuiIO& io = ImGui::GetIO();
+        if (io.MouseDelta.x * io.MouseDelta.x + io.MouseDelta.y * io.MouseDelta.y <= 4.0f)
+            mHoverStationaryTime += io.DeltaTime;
+        else
+            mHoverStationaryTime = 0.0f;
+
+        const ImGuiStyle& style = ImGui::GetStyle();
+        if (mHoverStationaryTime < style.HoverStationaryDelay)
+            return false;
+
         const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - mHoverStartTime
         ).count();
-        if (elapsedMs < kHoverDelayMs)
+        if (elapsedMs < static_cast<long long>(style.HoverDelayShort * 1000.0f))
+            return false;
+
+        mHoverInfo = hover;
+
+        // No declared symbol at all — the only other things worth a tooltip are a builtin
+        // intrinsic (dot, reflect, ...) or a texture resource method (Sample, Load, ...), neither
+        // of which has a declaration to resolve via findSymbolAt.
+        if (!hover)
         {
-            ImGui::CloseCurrentPopup();
-            return;
+            std::optional<lang::FunctionSignature> builtin = lang::describeBuiltinFunctionSignature(word);
+            if (!builtin)
+                builtin = lang::describeBuiltinTextureMethodSignature(word);
+            if (!builtin)
+                return false;
+            mHoverBuiltinSignature = builtin;
+            return true;
         }
+
+        // A type name hovered on its own has nothing more to say than the identifier itself
+        // already shows, so skip the tooltip entirely rather than echo it back.
+        if (hover->symbol.kind == lang::SymbolKind::Type)
+            return false;
+
+        if (hover->symbol.kind == lang::SymbolKind::Function)
+        {
+            const std::optional<lang::FunctionSignature> signature = lang::describeFunctionSignature(
+                hover->symbol.external ? mSymbolAnalyzer->getExternalIndex() : mSymbolIndex, hover->symbol
+            );
+            if (!signature)
+                return false;
+            mHoverSignature = signature;
+        }
+
+        return true;
+    }
+
+    void SlangCodeEditor::showHoverPopup(TextEditor::PopupData& data)
+    {
+        (void)data;
 
         const TextEditor::Palette& palette = mEditor.GetPalette();
         const TextEditor::Language& language = sharedLanguage();
@@ -524,50 +537,25 @@ namespace hyp::ed
             renderHoverPiece(palette, TextEditor::Color::punctuation, ")");
         };
 
-        // No declared symbol at all — the only other things worth a tooltip are a builtin
-        // intrinsic (dot, reflect, ...) or a texture resource method (Sample, Load, ...), neither
-        // of which has a declaration to resolve via findSymbolAt.
-        if (!hover)
+        if (!mHoverInfo)
         {
-            std::optional<lang::FunctionSignature> builtin = lang::describeBuiltinFunctionSignature(word);
-            if (!builtin)
-                builtin = lang::describeBuiltinTextureMethodSignature(word);
-            if (builtin)
-                renderFunctionSignature(*builtin);
-            else
-                ImGui::CloseCurrentPopup();
+            if (mHoverBuiltinSignature)
+                renderFunctionSignature(*mHoverBuiltinSignature);
             return;
         }
 
-        // A type name hovered on its own has nothing more to say than the identifier itself
-        // already shows, so skip the popup entirely rather than echo it back.
-        if (hover->symbol.kind == lang::SymbolKind::Type)
-        {
-            ImGui::CloseCurrentPopup();
-            return;
-        }
-
-        const lang::Symbol& symbol = hover->symbol;
+        const lang::Symbol& symbol = mHoverInfo->symbol;
 
         switch (symbol.kind)
         {
         case lang::SymbolKind::Function:
-        {
-            const std::optional<lang::FunctionSignature> signature = lang::describeFunctionSignature(
-                symbol.external ? mSymbolAnalyzer->getExternalIndex() : mSymbolIndex, symbol
-            );
-            if (!signature)
-            {
-                ImGui::CloseCurrentPopup();
-                return;
-            }
-            renderFunctionSignature(*signature);
+            if (mHoverSignature)
+                renderFunctionSignature(*mHoverSignature);
             break;
-        }
         case lang::SymbolKind::Field:
             renderHoverPiece(palette, typeNameColor(language, symbol.typeName), symbol.typeName + " ");
             glue();
-            renderHoverPiece(palette, TextEditor::Color::knownIdentifier, hover->ownerTypeName);
+            renderHoverPiece(palette, TextEditor::Color::knownIdentifier, mHoverInfo->ownerTypeName);
             glue();
             renderHoverPiece(palette, TextEditor::Color::punctuation, "::");
             glue();

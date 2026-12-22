@@ -13,7 +13,7 @@ namespace hyp
     };
 
     // 不同 RESOURCE_TYPE 实例化出来的是完全不同的 C++ 类型, 不能互相隐式转换——跟
-    // RenderBase/ProxyHandle.h 的 TProxyHandle<ProxyType> 同一个思路(用非类型模板参数
+    // RenderBase/Proxy/ProxyHandle.h 的 TProxyHandle<ProxyType> 同一个思路(用非类型模板参数
     // 做类型区分), 少了它那层"一个分配器管所有类型、放进 std::array"的部分, 那是它自己
     // 不能反向依赖 Renderer 才需要的, 这里没有这个约束, 直接给每种资源单独一个 Pool 成员。
     template <PhysicsResourceType RESOURCE_TYPE>

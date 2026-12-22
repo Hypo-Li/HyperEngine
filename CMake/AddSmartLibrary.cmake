@@ -17,7 +17,7 @@ function(add_smart_library TARGET_NAME)
         endif()
     endforeach()
 
-    add_library(${TARGET_NAME} ${ALL_FILES})
+    add_library(${TARGET_NAME} ${ARGN} ${ALL_FILES})
 
     set(HYPER_ENGINE_NATVIS "${CMAKE_SOURCE_DIR}/Script/Visualizer/HyperEngine.natvis")
     source_group("Natvis" FILES "${HYPER_ENGINE_NATVIS}")
@@ -25,8 +25,8 @@ function(add_smart_library TARGET_NAME)
 
     # nlohmann_json 自带一份 natvis(vcpkg 装到 <nlohmann_json_DIR>/nlohmann_json.natvis),
     # vcpkg 导出的 nlohmann_jsonTargets.cmake 把它挂在 nlohmann_json::nlohmann_json 这个
-    # imported target 的 INTERFACE_SOURCES 上——Core PUBLIC 链接了它, 所以任何链接 Core
-    # (直接或间接)的 target 都会自动带上这个文件当自己的源文件之一, 不需要我们手动
+    # imported target 的 INTERFACE_SOURCES 上——Engine PUBLIC 链接了它, 所以链接 Engine
+    # 的目标会自动带上这个文件当自己的源文件之一, 不需要我们手动
     # target_sources; 缺的只是一个 source_group, 不然 VS 里就会和真正的源码摆在一起。
     # 用 nlohmann_json_DIR(find_package 产出的 CACHE 变量, 不受目录作用域限制, 每个调用
     # add_smart_library 的目录都能读到)拼路径, 不写死 vcpkg triplet。

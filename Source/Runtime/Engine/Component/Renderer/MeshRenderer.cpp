@@ -4,8 +4,11 @@
 #include "../../Context.h"
 
 #include <RenderBase/RenderFrontend.h>
-#include <Renderer/MeshRenderProxy.h>
-#include <Renderer/SceneProxy.h>
+#include <Renderer/Proxy/Drawable/MeshRenderProxy.h>
+#include <Renderer/Proxy/Drawable/StaticMeshRenderProxy.h>
+#include <Renderer/Proxy/Drawable/SkeletalMeshRenderProxy.h>
+#include <Renderer/Proxy/Drawable/SplineMeshRenderProxy.h>
+#include <Renderer/Proxy/SceneProxy.h>
 
 namespace hyp
 {
@@ -16,45 +19,79 @@ namespace hyp
         assert(!mListeningToMesh);
     }
 
-    void MeshRenderer::onRegister()
+    template <ProxyType PROXY_TYPE>
+    void MeshRenderer::createRenderProxy()
     {
+        using Proxy = typename TProxyTraits<PROXY_TYPE>::Proxy;
+
         auto& renderFrontend = Context::get().getRenderFrontend();
-        mProxyHandle = renderFrontend.allocateProxyHandle<ProxyType::Mesh_Render>();
+        TProxyHandle<PROXY_TYPE> proxyHandle = renderFrontend.allocateProxyHandle<PROXY_TYPE>();
+        mProxyType = PROXY_TYPE;
+        mProxyHandle = proxyHandle;
 
-        Mesh* mesh = getMesh();
-        mOverrideMaterials.resize(mesh ? mesh->getMaterialCount() : 0);
-
-        auto& transform = getEntity()->getTransform();
-        Mobility mobility = getEntity()->getMobility();
-
-        Scene* scene = getScene();
-        SceneProxyHandle sceneProxyHandle = scene->getOrCreateSceneProxy();
+        SceneProxyHandle sceneProxyHandle = getScene()->getOrCreateSceneProxy();
+        const auto& renderTagRegistry = Context::get().getRenderTagRegistry();
 
         renderFrontend.enqueueLambda(
-            [proxyHandle = mProxyHandle,
-            boundingBox = computeWorldBoundingBox(),
-            worldMatrix = transform.getWorldMatrix(),
-            mobility,
-            visible = getEntity()->isVisible(),
-            renderMask = mCastShadow ? ~0u : ~Context::get().getRenderTagRegistry().getBuiltinShadowDepthMask(),
+            [proxyHandle,
+            bounds = computeBounds(),
+            worldMatrix = getEntity()->getTransform().getWorldMatrix(),
+            mobility = getEntity()->getMobility(),
+            visible = getEntity()->isEffectivelyVisible(),
+            renderMask = ~(renderTagRegistry.getBuiltinDecalMask() | (mCastShadow ? 0u : renderTagRegistry.getBuiltinShadowDepthMask())),
             sortOrder = mSortOrder,
+            receiveDecals = mReceiveDecals,
+            owner = getGuid(),
             sceneProxyHandle](FrameContext& context)
             {
                 auto& proxyManager = context.getProxyManager();
                 SceneProxy* sceneProxy = proxyManager.getProxy(sceneProxyHandle);
-                proxyManager.createProxy(proxyHandle, *sceneProxy, MeshRenderProxy::Desc{
-                    .instance = { .visible = visible, .mobility = mobility, .worldMatrix = worldMatrix },
-                    .boundingBox = boundingBox,
-                    .renderMask = renderMask,
-                    .sortOrder = sortOrder
+                proxyManager.createProxy(proxyHandle, *sceneProxy, typename Proxy::Desc{
+                    .drawable = {
+                        .instance = { .visible = visible, .mobility = mobility, .worldMatrix = worldMatrix },
+                        .bounds = bounds,
+                        .renderMask = renderMask,
+                        .sortOrder = sortOrder,
+                        .owner = owner
+                    },
+                    .receiveDecals = receiveDecals
                 });
             }
         );
+    }
+
+    template <ProxyType PROXY_TYPE>
+    void MeshRenderer::destroyRenderProxy()
+    {
+        auto& renderFrontend = Context::get().getRenderFrontend();
+        TProxyHandle<PROXY_TYPE> proxyHandle(mProxyHandle);
+        renderFrontend.enqueueLambda(
+            [proxyHandle](FrameContext& context)
+            {
+                context.getProxyManager().destroyProxy(proxyHandle);
+            }
+        );
+
+        renderFrontend.freeProxyHandle(proxyHandle);
+    }
+
+    template void MeshRenderer::createRenderProxy<ProxyType::Static_Mesh_Render>();
+    template void MeshRenderer::createRenderProxy<ProxyType::Skeletal_Mesh_Render>();
+    template void MeshRenderer::createRenderProxy<ProxyType::Spline_Mesh_Render>();
+    template void MeshRenderer::destroyRenderProxy<ProxyType::Static_Mesh_Render>();
+    template void MeshRenderer::destroyRenderProxy<ProxyType::Skeletal_Mesh_Render>();
+    template void MeshRenderer::destroyRenderProxy<ProxyType::Spline_Mesh_Render>();
+
+    void MeshRenderer::onRegister()
+    {
+        Mesh* mesh = getMesh();
+        mOverrideMaterials.resize(mesh ? mesh->getMaterialCount() : 0);
 
         updateProxyDrawItems();
         attachMeshListener();
 
-        scene->registerTransformListener(&transform, this);
+        auto& transform = getEntity()->getTransform();
+        getScene()->registerTransformListener(&transform, this);
     }
 
     void MeshRenderer::onUnregister()
@@ -63,16 +100,6 @@ namespace hyp
 
         Scene* scene = getScene();
         scene->unregisterTransformListener(&getEntity()->getTransform(), this);
-
-        auto& renderFrontend = Context::get().getRenderFrontend();
-        renderFrontend.enqueueLambda(
-            [proxyHandle = mProxyHandle](FrameContext& context)
-            {
-                context.getProxyManager().destroyProxy(proxyHandle);
-            }
-        );
-
-        renderFrontend.freeProxyHandle(mProxyHandle);
     }
 
     void MeshRenderer::onVisibilityChanged(bool visible)
@@ -81,9 +108,9 @@ namespace hyp
             return;
 
         Context::get().getRenderFrontend().enqueueLambda(
-            [proxyHandle = mProxyHandle, visible](FrameContext& context)
+            [proxyType = mProxyType, proxyHandle = mProxyHandle, visible](FrameContext& context)
             {
-                context.getProxyManager().getProxy(proxyHandle)->setVisible(visible);
+                getMeshRenderProxy(context.getProxyManager(), proxyType, proxyHandle)->setVisible(visible);
             }
         );
     }
@@ -91,14 +118,14 @@ namespace hyp
     void MeshRenderer::onTransformUpdate(const Transform& transform)
     {
         Context::get().getRenderFrontend().enqueueLambda(
-            [proxyHandle = mProxyHandle,
-            boundingBox = computeWorldBoundingBox(),
+            [proxyType = mProxyType,
+            proxyHandle = mProxyHandle,
+            bounds = computeBounds(),
             worldMatrix = transform.getWorldMatrix()]
             (FrameContext& context)
             {
-                auto& proxyManager = context.getProxyManager();
-                MeshRenderProxy* proxy = proxyManager.getProxy(proxyHandle);
-                proxy->setBoundingBox(boundingBox);
+                MeshRenderProxy* proxy = getMeshRenderProxy(context.getProxyManager(), proxyType, proxyHandle);
+                proxy->setBounds(bounds);
                 proxy->updateInstanceTransform(worldMatrix);
             }
         );
@@ -110,11 +137,9 @@ namespace hyp
             return;
 
         Context::get().getRenderFrontend().enqueueLambda(
-            [proxyHandle = mProxyHandle, mobility](FrameContext& context)
+            [proxyType = mProxyType, proxyHandle = mProxyHandle, mobility](FrameContext& context)
             {
-                auto& proxyManager = context.getProxyManager();
-                MeshRenderProxy* proxy = proxyManager.getProxy(proxyHandle);
-                proxy->setMobility(mobility);
+                getMeshRenderProxy(context.getProxyManager(), proxyType, proxyHandle)->setMobility(mobility);
             }
         );
     }
@@ -133,16 +158,19 @@ namespace hyp
         // 导致新几何体明明在屏幕上却被按旧包围盒误剔除
         if (mProxyHandle.isValid())
         {
-            Context::get().getRenderFrontend().enqueueLambda(
-                [proxyHandle = mProxyHandle, boundingBox = computeWorldBoundingBox()](FrameContext& context)
-                {
-                    auto& proxyManager = context.getProxyManager();
-                    MeshRenderProxy* proxy = proxyManager.getProxy(proxyHandle);
-                    proxy->setBoundingBox(boundingBox);
-                }
-            );
+            updateProxyBoundingBox();
             attachMeshListener();
         }
+    }
+
+    void MeshRenderer::updateProxyBoundingBox()
+    {
+        Context::get().getRenderFrontend().enqueueLambda(
+            [proxyType = mProxyType, proxyHandle = mProxyHandle, bounds = computeBounds()](FrameContext& context)
+            {
+                getMeshRenderProxy(context.getProxyManager(), proxyType, proxyHandle)->setBounds(bounds);
+            }
+        );
     }
 
     void MeshRenderer::onMeshMaterialsChanged()
@@ -152,6 +180,16 @@ namespace hyp
         updateProxyDrawItems();
     }
 
+    void MeshRenderer::onMeshGeometryChanged(GeometryChangeFlags flags)
+    {
+        if (!enumHasAnyFlags(flags, GeometryChangeFlags::Geometry))
+            return;
+
+        updateProxyDrawItems();
+        if (mProxyHandle.isValid())
+            updateProxyBoundingBox();
+    }
+
     void MeshRenderer::attachMeshListener()
     {
         Mesh* mesh = getMesh();
@@ -159,6 +197,7 @@ namespace hyp
             return;
 
         mesh->addMaterialListener(this);
+        mesh->addGeometryListener(this);
         mListeningToMesh = true;
     }
 
@@ -169,13 +208,14 @@ namespace hyp
 
         assert(mesh);
         mesh->removeMaterialListener(this);
+        mesh->removeGeometryListener(this);
         mListeningToMesh = false;
     }
 
     Material* MeshRenderer::getEffectiveMaterial(uint32_t index) const noexcept
     {
         assert(index < mOverrideMaterials.size());
-        Material* overrideMaterial = mOverrideMaterials[index].get();
+        Material* overrideMaterial = mOverrideMaterials[index];
         return overrideMaterial ? overrideMaterial : getMesh()->getMaterial(index);
     }
 
@@ -189,9 +229,9 @@ namespace hyp
             return;
 
         Context::get().getRenderFrontend().enqueueLambda(
-            [proxyHandle = mProxyHandle, sortOrder](FrameContext& context)
+            [proxyType = mProxyType, proxyHandle = mProxyHandle, sortOrder](FrameContext& context)
             {
-                context.getProxyManager().getProxy(proxyHandle)->setSortOrder(sortOrder);
+                getMeshRenderProxy(context.getProxyManager(), proxyType, proxyHandle)->setSortOrder(sortOrder);
             }
         );
     }
@@ -205,30 +245,40 @@ namespace hyp
         if (!mProxyHandle.isValid())
             return;
 
+        const auto& renderTagRegistry = Context::get().getRenderTagRegistry();
         Context::get().getRenderFrontend().enqueueLambda(
-            [proxyHandle = mProxyHandle,
-            renderMask = castShadow ? ~0u : ~Context::get().getRenderTagRegistry().getBuiltinShadowDepthMask()](FrameContext& context)
+            [proxyType = mProxyType,
+            proxyHandle = mProxyHandle,
+            renderMask = ~(renderTagRegistry.getBuiltinDecalMask() | (castShadow ? 0u : renderTagRegistry.getBuiltinShadowDepthMask()))](FrameContext& context)
             {
-                context.getProxyManager().getProxy(proxyHandle)->setRenderMask(renderMask);
+                getMeshRenderProxy(context.getProxyManager(), proxyType, proxyHandle)->setRenderMask(renderMask);
             }
         );
     }
 
-    Boxd MeshRenderer::computeWorldBoundingBox()
+    void MeshRenderer::setReceiveDecals(bool receiveDecals)
     {
-        Boxd boundingBox;
-        Mesh* mesh = getMesh();
-        if (mesh)
-        {
-            boundingBox = mesh->getOrUpdateBoundingBox();
-        }
-        return boundingBox.transformBy(getEntity()->getTransform().getWorldMatrix());
+        if (mReceiveDecals == receiveDecals)
+            return;
+        mReceiveDecals = receiveDecals;
+
+        if (!mProxyHandle.isValid())
+            return;
+
+        Context::get().getRenderFrontend().enqueueLambda(
+            [proxyType = mProxyType, proxyHandle = mProxyHandle, receiveDecals](FrameContext& context)
+            {
+                getMeshRenderProxy(context.getProxyManager(), proxyType, proxyHandle)->setReceiveDecals(receiveDecals);
+            }
+        );
     }
 
-    uint32_t MeshRenderer::getSubmeshCount() const noexcept
+    BoxSphereBoundsd MeshRenderer::computeBounds()
     {
         Mesh* mesh = getMesh();
-        return mesh ? mesh->getSubmeshCount(0) : 0;
+        if (!mesh)
+            return {};
+        return BoxSphereBoundsd(mesh->getOrUpdateBounds()).transformBy(getEntity()->getTransform().getWorldMatrix());
     }
 
     void MeshRenderer::setOverrideMaterial(uint32_t index, Material* material)
@@ -251,6 +301,7 @@ namespace hyp
             MaterialProxyHandle material;
             GeometryProxyHandle geometry;
             uint32_t submeshIndex;
+            uint32_t lodLevel;
         };
         std::vector<DrawItemHandle> drawItemHandles;
         struct LODRange
@@ -263,34 +314,29 @@ namespace hyp
 
         if (mesh)
         {
-            uint32_t totalSubmeshCount = 0;
             lodRanges.resize(mesh->getLODCount());
             for (uint32_t i = 0; i < mesh->getLODCount(); ++i)
             {
-                uint32_t submeshCount = mesh->getSubmeshCount(i);
-                float minScreenPercentage = mesh->getLODMinScreenPercentage(i);
-                lodRanges[i] = { totalSubmeshCount, submeshCount, minScreenPercentage };
-                totalSubmeshCount += mesh->getSubmeshCount(i);
-            }
-            drawItemHandles.reserve(totalSubmeshCount);
-            for (uint32_t i = 0; i < mesh->getLODCount(); ++i)
-            {
-                for (uint32_t j = 0; j < mesh->getSubmeshCount(i); ++j)
+                const GeometryProxyHandle geometryProxyHandle = mesh->getOrCreateGeometryProxy(i);
+                const Mesh::LOD& lod = mesh->getLOD(i);
+                const uint32_t sectionCount = geometryProxyHandle.isValid() ? static_cast<uint32_t>(lod.sections.size()) : 0;
+                lodRanges[i] = { static_cast<uint32_t>(drawItemHandles.size()), sectionCount, lod.minScreenPercentage };
+                for (uint32_t j = 0; j < sectionCount; ++j)
                 {
-                    MaterialProxyHandle materialProxyHandle = getEffectiveMaterial(mesh->getSubmeshMaterialIndex(i, j))->getOrCreateMaterialProxy();
-                    GeometryProxyHandle geometryProxyHandle = mesh->getOrCreateGeometryProxy(i);
-                    drawItemHandles.emplace_back(materialProxyHandle, geometryProxyHandle, j);
+                    MaterialProxyHandle materialProxyHandle = getEffectiveMaterial(lod.sections[j].materialIndex)->getOrCreateMaterialProxy();
+                    drawItemHandles.emplace_back(materialProxyHandle, geometryProxyHandle, j, i);
                 }
             }
         }
 
         Context::get().getRenderFrontend().enqueueLambda(
-            [proxyHandle = mProxyHandle,
+            [proxyType = mProxyType,
+            proxyHandle = mProxyHandle,
             drawItemHandles = std::move(drawItemHandles),
             lodRanges = std::move(lodRanges)](FrameContext& context) mutable
             {
                 auto& proxyManager = context.getProxyManager();
-                MeshRenderProxy* proxy = proxyManager.getProxy(proxyHandle);
+                MeshRenderProxy* proxy = getMeshRenderProxy(proxyManager, proxyType, proxyHandle);
 
                 std::vector<DrawItem> drawItems;
                 drawItems.reserve(drawItemHandles.size());
@@ -300,6 +346,7 @@ namespace hyp
                     GeometryProxy* geometryProxy = proxyManager.getProxy(drawItemHandle.geometry);
                     uint32_t submeshIndex = drawItemHandle.submeshIndex;
                     drawItems.emplace_back(materialProxy, geometryProxy, submeshIndex, proxy->getMeshInstanceIndex());
+                    drawItems.back().lodLevel = drawItemHandle.lodLevel;
                 }
                 proxy->setDrawItems(std::move(drawItems), std::move(lodRanges));
             }
@@ -308,11 +355,16 @@ namespace hyp
 
     template <> Type* Reflection::createType<MeshRenderer>()
     {
-        auto c = new TClass<MeshRenderer, Component>("MeshRenderer");
+        auto c = new TClass<MeshRenderer, Renderer>("MeshRenderer");
         c->setDisplayName("Mesh Renderer");
-        c->addProperty("Override Materials", &MeshRenderer::mOverrideMaterials);
-        c->addProperty("Sort Order", &MeshRenderer::mSortOrder);
-        c->addProperty("Cast Shadow", &MeshRenderer::mCastShadow);
+        c->addProperty("Override Materials", &MeshRenderer::mOverrideMaterials)
+            ->setCustomElementSetter([](MeshRenderer& renderer, size_t index, Material* const& material)
+            {
+                renderer.setOverrideMaterial(static_cast<uint32_t>(index), material);
+            });
+        c->addProperty("Sort Order", &MeshRenderer::mSortOrder)->setCustomSetter(&MeshRenderer::setSortOrder)->addAttribute(attr::Range{ -128.0f, 127.0f, 1.0f });
+        c->addProperty("Cast Shadow", &MeshRenderer::mCastShadow)->setCustomSetter(&MeshRenderer::setCastShadow);
+        c->addProperty("Receive Decals", &MeshRenderer::mReceiveDecals)->setCustomSetter(&MeshRenderer::setReceiveDecals);
         return c;
     }
 }

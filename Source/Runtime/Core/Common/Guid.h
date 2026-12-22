@@ -1,10 +1,12 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace hyp
 {
-    struct Guid
+    struct HYP_API Guid
     {
         uint32_t A = 0;
         uint32_t B = 0;
@@ -19,6 +21,9 @@ namespace hyp
         std::string toString() const;
 
         static Guid newGuid();
+
+        // 解析 toString() 产生的格式, 格式不合法时返回无效的 Guid
+        static Guid fromString(std::string_view string);
 
         friend bool operator==(const Guid& guid1, const Guid& guid2)
         {

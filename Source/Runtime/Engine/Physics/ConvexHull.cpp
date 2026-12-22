@@ -2,17 +2,36 @@
 #include "../Context.h"
 
 #include <RenderBase/RenderFrontend.h>
-#include <RenderBase/GeometryProxy.h>
-#include <RenderBase/VertexLayout.h>
+#include <RenderBase/Proxy/GeometryProxy.h>
+#include <RenderBase/GpuResource/VertexLayout.h>
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <cmath>
+#include <limits>
 
 #include <cstring>
 
 namespace hyp
 {
     REGISTER_CLASS(ConvexHull)
+
+    bool ConvexHull::canCreateShape(std::span<const float3> points, float convexRadius)
+    {
+        if (points.size() < 4 || points.size() > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+            !std::isfinite(convexRadius) || convexRadius < 0.0f)
+            return false;
+        std::vector<JPH::Vec3> joltPoints;
+        joltPoints.reserve(points.size());
+        for (const float3& point : points)
+        {
+            if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
+                return false;
+            joltPoints.emplace_back(point.x, point.y, point.z);
+        }
+        JPH::ConvexHullShapeSettings settings(joltPoints.data(), static_cast<int>(joltPoints.size()), convexRadius);
+        return settings.Create().IsValid();
+    }
 
     ConvexHull::~ConvexHull() noexcept
     {
@@ -24,9 +43,33 @@ namespace hyp
         std::vector<uint8_t> bytes(points.size() * sizeof(float3));
         std::memcpy(bytes.data(), points.data(), bytes.size());
         mPointData.setData(std::move(bytes));
+        mBoundDirty = true;
 
         // 点变了, 之前缓存的可视化几何(如果建过)已经过期。
         invalidateGeometryProxy();
+    }
+
+    void ConvexHull::postLoad()
+    {
+        // 旧资产没有 BoundingBox 属性, 读回来是默认的反向空盒, 此时仍需按点重算
+        mBoundDirty = getPointCount() > 0 && mBoundingBox.getMin().x > mBoundingBox.getMax().x;
+    }
+
+    const Boxf& ConvexHull::getOrUpdateBoundingBox() noexcept
+    {
+        if (mBoundDirty)
+        {
+            mBoundingBox = Boxf();
+            accessPoints(
+                [this](std::span<const float3> points)
+                {
+                    for (const float3& point : points)
+                        mBoundingBox += point;
+                }
+            );
+            mBoundDirty = false;
+        }
+        return mBoundingBox;
     }
 
     GeometryProxyHandle ConvexHull::getOrCreateGeometryProxy()
@@ -61,9 +104,10 @@ namespace hyp
 
         std::vector<float3> vertices;
         vertices.reserve(hullShape->GetNumPoints());
+        const JPH::Vec3 centerOfMass = hullShape->GetCenterOfMass();
         for (uint32_t i = 0; i < hullShape->GetNumPoints(); ++i)
         {
-            JPH::Vec3 p = hullShape->GetPoint(i);
+            JPH::Vec3 p = hullShape->GetPoint(i) + centerOfMass;
             vertices.emplace_back(p.GetX(), p.GetY(), p.GetZ());
         }
 
@@ -101,7 +145,8 @@ namespace hyp
             {
                 context.getProxyManager().createProxy(
                     handle,
-                    VertexLayout(VertexLayoutType::Static_Mesh, VertexAttributeMask::Position),
+                    VertexAttributeMask::Position,
+                    VertexEncoding{},
                     std::move(vertexData),
                     std::vector<uint64_t>{ 0 }, // 只有 Position 一条流, 起始偏移为 0
                     std::move(indexData),
@@ -134,6 +179,7 @@ namespace hyp
         c->setDisplayName("Convex Hull");
         c->addProperty("Points", &ConvexHull::mPointData);
         c->addProperty("Convex Radius", &ConvexHull::mConvexRadius);
+        c->addProperty("BoundingBox", &ConvexHull::mBoundingBox);
         return c;
     }
 }

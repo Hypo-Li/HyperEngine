@@ -1,9 +1,10 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Texture.h"
 
 namespace hyp
 {
-    class Texture3D : public Texture
+    class HYP_API Texture3D : public Texture
     {
         REFLECT_CLASS(Texture3D)
     public:
@@ -23,5 +24,5 @@ namespace hyp
         void createTextureProxy(TextureProxyHandle handle) override;
     };
 
-    template <> Type* Reflection::createType<Texture3D>();
+    template <> HYP_API Type* Reflection::createType<Texture3D>();
 }

@@ -3,14 +3,26 @@
 #include "../Serialization/Serializer.h"
 #include "../Serialization/BinarySaver.h"
 #include "../Serialization/BinaryLoader.h"
+#include "../Serialization/JsonSaver.h"
+#include "../Common/WorkerThreadPool.h"
 #include <Core/Common/LogSystem.h>
 #include <cassert>
+#include <chrono>
 #include <cstring>
 #include <unordered_map>
 #include <fstream>
+#include <future>
+#include <thread>
 
 namespace hyp
 {
+    struct Asset::AsyncLoadState
+    {
+        std::atomic<bool> cancelled{ false };
+        std::atomic<bool> committed{ false };
+        std::future<std::optional<BinaryLoader>> future;
+    };
+
     void AssetHeader::appendBytes(std::vector<uint8_t>& output, const void* data, size_t size)
     {
         const uint8_t* bytes = static_cast<const uint8_t*>(data);
@@ -181,6 +193,7 @@ namespace hyp
             stringPool[i] = readString(data, cursor);
 
         AssetHeader header;
+        header.headerByteLength = headerByteLength;
         header.bodyByteLength = bodyByteLength;
 
         uint32_t importCount = 0;
@@ -256,46 +269,66 @@ namespace hyp
         assert(!header.exports.empty());
         mRootGuid = header.exports[0].guid;
         mRootClass = Reflection::getClass(header.exports[0].className);
+        mHeaderByteLength = header.headerByteLength;
+        mBodyByteLength = header.bodyByteLength;
 
         mImportEntries = header.imports;
         mExportEntries = header.exports;
     }
 
-    void Asset::load()
+    void Asset::addReferences(std::span<const AssetImportEntry> entries)
     {
-        AssetState expected = AssetState::Unloaded;
-        if (!mState.compare_exchange_strong(expected, AssetState::Loading))
-            return; // already loading in other thread, so we just return
-
-        std::ifstream file(mPhysicalPath, std::ios::binary);
-        uint32_t magic = 0;
-        uint32_t version = 0;
-        uint32_t headerByteLength = 0;
-        uint64_t bodyByteLength = 0;
-        if (file.is_open())
+        for (const AssetImportEntry& entry : entries)
         {
-            file.read((char*)&magic, sizeof(magic));
-            file.read((char*)&version, sizeof(version));
-            file.read((char*)&headerByteLength, sizeof(headerByteLength));
-            file.read((char*)&bodyByteLength, sizeof(bodyByteLength));
+            if (Asset* target = mAssetManager.getAsset(entry.guid))
+                ++target->mReferencedByCount;
         }
-        if (!file.is_open() || magic != AssetHeader::kMagic || version != AssetHeader::kVersion)
-        {
-            mState.store(AssetState::Unloaded, std::memory_order_release);
-            return;
-        }
+    }
 
-        // header 已经在 AssetManager::initialize() 时被完整解析并缓存到
-        // mImportEntries/mExportEntries 上了,这里不需要再读一遍、也不需要再 unpack 一遍,
-        // 直接跳到 body 起始位置即可。BulkSection 紧跟在 body 之后,留在磁盘上不读——
-        // 只有某个 BulkData 被显式 load() 时才会单独去读那一小段。
+    void Asset::removeReferences(std::span<const AssetImportEntry> entries)
+    {
+        for (const AssetImportEntry& entry : entries)
+        {
+            Asset* target = mAssetManager.getAsset(entry.guid);
+            if (target && target->mReferencedByCount > 0)
+                --target->mReferencedByCount;
+        }
+    }
+
+    Asset::~Asset()
+    {
+        if (mAsyncState)
+        {
+            mAsyncState->cancelled.store(true, std::memory_order_release);
+            mAsyncState.reset();
+        }
+    }
+
+    std::optional<BinaryLoader> Asset::readBinaryBody(
+        const std::filesystem::path& physicalPath,
+        uint32_t headerByteLength,
+        uint64_t bodyByteLength)
+    {
+        std::ifstream file(physicalPath, std::ios::binary);
+        if (!file.is_open())
+            return std::nullopt;
+
         std::vector<uint8_t> bodyData(bodyByteLength);
         file.seekg(headerByteLength, std::ios::beg);
-        file.read((char*)bodyData.data(), bodyByteLength);
+        file.read(reinterpret_cast<char*>(bodyData.data()), bodyByteLength);
+        if (!file)
+            return std::nullopt;
 
+        BinaryLoader loader;
+        loader.unpack(bodyData);
+        return loader;
+    }
+
+    void Asset::commitLoadedBody(BinaryLoader& loader)
+    {
         BulkDataSource bulkDataSource;
         bulkDataSource.physicalPath = mPhysicalPath;
-        bulkDataSource.bulkSectionOffset = static_cast<uint64_t>(headerByteLength) + bodyByteLength;
+        bulkDataSource.bulkSectionOffset = static_cast<uint64_t>(mHeaderByteLength) + mBodyByteLength;
 
         SerializeContext context(true, mRootGuid);
         context.setImportEntries(mImportEntries);
@@ -312,16 +345,123 @@ namespace hyp
             Asset* asset = mAssetManager.getAsset(importEntry.guid);
             if (!asset)
                 LOG_WARN("Asset {}: referenced asset {} no longer exists, reference will be empty", mPath, importEntry.guid.toString());
-            context.registerKnownObject(importEntry.guid, asset ? asset->getOrLoadRootObject().get() : nullptr);
+            context.registerKnownObject(importEntry.guid, asset ? asset->getOrLoadRootObject() : nullptr);
         }
 
-        BinaryLoader loader;
-        loader.unpack(bodyData);
         Serializer serializer(loader, context);
         Object* rootObject = nullptr;
         serializer.serializeObject(rootObject);
         mRootObject = rootObject;
+        mRootHandoff = std::make_unique<GCScopeRoot>(GarbageCollector::get(), rootObject);
         mState.store(AssetState::Loaded, std::memory_order_release);
+    }
+
+    void Asset::load()
+    {
+        AssetState expected = AssetState::Unloaded;
+        if (!mState.compare_exchange_strong(expected, AssetState::Loading))
+        {
+            if (expected == AssetState::Loaded)
+                return;
+
+            // 正在异步 Loading 时由当前线程等待纯 I/O + 解包完成，先确保依赖就绪再接管提交
+            if (mAsyncState)
+            {
+                mAsyncState->future.wait();
+                for (const AssetImportEntry& importEntry : mImportEntries)
+                {
+                    if (Asset* dep = mAssetManager.getAsset(importEntry.guid))
+                        dep->getOrLoadRootObject();
+                }
+
+                if (!mAsyncState->committed.exchange(true, std::memory_order_acq_rel))
+                {
+                    std::optional<BinaryLoader> loader = mAsyncState->future.get();
+                    if (loader.has_value())
+                        commitLoadedBody(*loader);
+                    else
+                        mState.store(AssetState::Unloaded, std::memory_order_release);
+                }
+                mAsyncState.reset();
+                return;
+            }
+
+            while (mState.load(std::memory_order_acquire) == AssetState::Loading)
+            {
+                std::this_thread::yield();
+            }
+            return;
+        }
+
+        std::optional<BinaryLoader> loader = readBinaryBody(mPhysicalPath, mHeaderByteLength, mBodyByteLength);
+        if (!loader.has_value())
+        {
+            mState.store(AssetState::Unloaded, std::memory_order_release);
+            return;
+        }
+
+        commitLoadedBody(*loader);
+    }
+
+    void Asset::startAsyncLoad(WorkerThreadPool& threadPool)
+    {
+        AssetState expected = AssetState::Unloaded;
+        if (!mState.compare_exchange_strong(expected, AssetState::Loading))
+            return;
+
+        auto asyncState = std::make_shared<AsyncLoadState>();
+        std::filesystem::path physicalPath = mPhysicalPath;
+        uint32_t headerByteLength = mHeaderByteLength;
+        uint64_t bodyByteLength = mBodyByteLength;
+
+        std::future<std::optional<BinaryLoader>> future = threadPool.submit(
+            [asyncState, physicalPath = std::move(physicalPath), headerByteLength, bodyByteLength]() -> std::optional<BinaryLoader> {
+                if (asyncState->cancelled.load(std::memory_order_acquire))
+                    return std::nullopt;
+                return readBinaryBody(physicalPath, headerByteLength, bodyByteLength);
+            }
+        );
+
+        if (!future.valid())
+        {
+            mState.store(AssetState::Unloaded, std::memory_order_release);
+            return;
+        }
+
+        asyncState->future = std::move(future);
+        mAsyncState = std::move(asyncState);
+    }
+
+    bool Asset::pollAsync()
+    {
+        AssetState state = mState.load(std::memory_order_acquire);
+        if (state == AssetState::Loaded)
+            return true;
+        if (state != AssetState::Loading || !mAsyncState)
+            return false;
+
+        if (mAsyncState->future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return false;
+
+        if (!mAsyncState->committed.exchange(true, std::memory_order_acq_rel))
+        {
+            std::optional<BinaryLoader> loader = mAsyncState->future.get();
+            if (loader.has_value())
+                commitLoadedBody(*loader);
+            else
+                mState.store(AssetState::Unloaded, std::memory_order_release);
+        }
+        mAsyncState.reset();
+        return mState.load(std::memory_order_acquire) == AssetState::Loaded;
+    }
+
+    void Asset::cancelAsyncLoad()
+    {
+        if (mState.load(std::memory_order_acquire) != AssetState::Loading || !mAsyncState)
+            return;
+        mAsyncState->cancelled.store(true, std::memory_order_release);
+        mAsyncState.reset();
+        mState.store(AssetState::Unloaded, std::memory_order_release);
     }
 
     void Asset::setRootObject(Object* rootObject)
@@ -335,6 +475,7 @@ namespace hyp
     void Asset::forceUnload()
     {
         assert(mState.load(std::memory_order_acquire) == AssetState::Loaded);
+        mRootHandoff.reset();
         mRootObject = nullptr;
         mState.store(AssetState::Unloaded, std::memory_order_release);
     }
@@ -347,15 +488,49 @@ namespace hyp
         if (state != AssetState::Loaded)
             return false; // Loading 中途不能卸
 
-        // 只有 Asset 自己还攥着 mRootObject 时才安全卸载——refcount > 1 说明还有别的地方
-        // (未保存的引用字段、打开的编辑器窗口等)握着这个指针，此时卸载会导致下次 load()
-        // 重新造出同一个 guid 的第二份活对象，破坏对象身份唯一性
-        if (mRootObject->getRefCount() > 1)
+        if (!GarbageCollector::get().collectGarbage(true))
             return false;
+        return mState.load(std::memory_order_acquire) == AssetState::Unloaded;
+    }
 
-        mRootObject = nullptr; // TRef::reset() 触发 decRef()==0 -> destroyObject()
-        mState.store(AssetState::Unloaded, std::memory_order_release);
-        return true;
+    void Asset::fillImportAssetPaths(std::span<AssetImportEntry> importEntries) const
+    {
+        for (AssetImportEntry& importEntry : importEntries)
+        {
+            Asset* asset = mAssetManager.getAsset(importEntry.guid);
+            assert(asset);
+            importEntry.assetPath = asset->getPath();
+        }
+    }
+
+    std::string Asset::serializeToJson(Object* root)
+    {
+        SerializeContext context(false, mRootGuid);
+        JsonSaver saver;
+        Serializer serializer(saver, context);
+        serializer.serializeObject(root);
+
+        std::vector<AssetImportEntry> importEntries = context.getImportEntries();
+        fillImportAssetPaths(importEntries);
+        std::string json = saver.pack(context.getExportEntries(), importEntries);
+        context.abortBulkDataSaves();
+        return json;
+    }
+
+    std::string Asset::exportJson()
+    {
+        if (mState.load(std::memory_order_acquire) == AssetState::Loaded)
+            return serializeToJson(mRootObject);
+
+        std::string json;
+        {
+            Object* root = getOrLoadRootObject();
+            if (!root)
+                return json;
+            json = serializeToJson(root);
+        }
+        tryUnload();
+        return json;
     }
 
     bool Asset::save()
@@ -379,12 +554,7 @@ namespace hyp
         // context 只知道 import 引用的 guid, 不知道、也不该知道它们各自对应哪个 Asset 文件——
         // 这里才是真正握着 AssetManager 的地方, 按 guid 查出真实路径填进最终写盘的 import 表。
         std::vector<AssetImportEntry> importEntries = context.getImportEntries();
-        for (AssetImportEntry& importEntry : importEntries)
-        {
-            Asset* asset = mAssetManager.getAsset(importEntry.guid);
-            assert(asset);
-            importEntry.assetPath = asset->getPath();
-        }
+        fillImportAssetPaths(importEntries);
         std::vector<AssetExportEntry> exportEntries = context.getExportEntries();
 
         AssetHeader header;
@@ -422,6 +592,10 @@ namespace hyp
             return false;
         }
 
+        mFileSize = headerData.size() + bodyData.size() + bulkSection.size();
+        mHeaderByteLength = static_cast<uint32_t>(headerData.size());
+        mBodyByteLength = bodyData.size();
+
         // 只有确认文件已经真正落盘之后,才把这次实际写入的 (source, offset, size) 落到
         // 每个 BulkData 上——避免 save 失败时,BulkData 记着一个和磁盘上旧文件对不上的偏移。
         BulkDataSource bulkDataSource;
@@ -431,7 +605,9 @@ namespace hyp
 
         // importEntries/exportEntries 都是派生数据,这次遍历发现的结果就是最新的事实,
         // 整体覆盖而不是合并
+        removeReferences(mImportEntries);
         mImportEntries = std::move(importEntries);
+        addReferences(mImportEntries);
         mExportEntries = std::move(exportEntries);
 
         mDirty = false;

@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "PlayerInput.h"
 
 #include <Core/Math/Vector.h>
@@ -28,26 +29,9 @@ namespace hyp
 
     struct KeyboardData
     {
-        uint32_t keyCode;
+        KeyboardKey key;
         uint32_t scancode;
         uint8_t modifiers;
-    };
-
-    enum MouseButton : uint8_t
-    {
-        Button_1,
-        Button_2,
-        Button_3,
-        Button_4,
-        Button_5,
-        Button_6,
-        Button_7,
-        Button_8,
-
-        Count,
-        Button_Left = Button_1,
-        Button_Right = Button_2,
-        Button_Middle = Button_3
     };
 
     struct MouseButtonData
@@ -137,7 +121,7 @@ namespace hyp
     class InputSystem
     {
     public:
-        InputSystem(Window& window);
+        HYP_API InputSystem(Window& window);
 
         // 按值接收 unique_ptr: 所有权转移在调用点是显式的(调用方要么 std::make_unique,
         // 要么自己 std::move 一个已有的 unique_ptr), 不会出现"传一个裸指针进来, 它却被悄悄
@@ -160,7 +144,7 @@ namespace hyp
                 mEventHandlers.erase(it);
         }
 
-        void tick(float deltaTime);
+        HYP_API void tick(float deltaTime);
 
         Window& getWindow() noexcept
         {
@@ -180,6 +164,10 @@ namespace hyp
         std::vector<InputEvent> mEventQueue;
         std::vector<std::unique_ptr<IInputEventHandler>> mEventHandlers;
         PlayerInput mPlayerInput;
+        double mLastCursorX = 0.0;
+        double mLastCursorY = 0.0;
+        uint64_t mLastCursorModeRevision = 0;
+        bool mHasCursorPosition = false;
 
         struct GamepadStateSnapshot
         {

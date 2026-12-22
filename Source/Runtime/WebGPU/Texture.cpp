@@ -54,6 +54,13 @@ namespace hyp::wgpu
         textureDesc.dimension = convertTextureType(desc.type);
         textureDesc.size.width = desc.extent.x;
         textureDesc.size.height = desc.extent.y;
+        // WebGPU 要求块压缩纹理 mip0 的宽高是块大小的倍数
+        if (rhi::isCompressedFormat(desc.format))
+        {
+            const rhi::TextureFormatBlockInfo blockInfo = rhi::getTextureFormatBlockInfo(desc.format);
+            textureDesc.size.width = ((desc.extent.x + blockInfo.blockWidth - 1) / blockInfo.blockWidth) * blockInfo.blockWidth;
+            textureDesc.size.height = ((desc.extent.y + blockInfo.blockHeight - 1) / blockInfo.blockHeight) * blockInfo.blockHeight;
+        }
         textureDesc.mipLevelCount = desc.mipCount;
         textureDesc.sampleCount = desc.samples;
         if (desc.type == rhi::TextureType::Texture_3D)
@@ -64,6 +71,13 @@ namespace hyp::wgpu
             textureDesc.size.depthOrArrayLayers = desc.layerCount;
 
         textureDesc.format = convertTextureFormat(desc.format);
+
+        WGPUTextureFormat viewFormat = convertTextureFormat(desc.viewFormat);
+        if (desc.viewFormat != rhi::TextureFormat::Undefined)
+        {
+            textureDesc.viewFormatCount = 1;
+            textureDesc.viewFormats = &viewFormat;
+        }
 
         mTexture = wgpuDeviceCreateTexture(device.getHandle(), &textureDesc);
     }
@@ -89,7 +103,7 @@ namespace hyp::wgpu
         wgpuTextureSetLabel(mTexture, label);
     }
 
-    TRef<rhi::TextureView> Texture::createViewImpl(const rhi::TextureViewDesc& desc)
+    TRefCountPtr<rhi::TextureView> Texture::createViewImpl(const rhi::TextureViewDesc& desc)
     {
         incViewCount();
         return new TextureView(*this, desc);
@@ -128,7 +142,7 @@ namespace hyp::wgpu
         viewDesc.baseArrayLayer = desc.range.baseLayer;
         viewDesc.arrayLayerCount = desc.range.layerCount;
         viewDesc.aspect = convertTextureAspect(desc.range.aspect);
-        viewDesc.usage = convertTextureUsage(texture.getDesc().usage);
+        viewDesc.usage = convertTextureUsage(desc.usage != rhi::TextureUsage::None ? desc.usage : texture.getDesc().usage);
 
         mTextureView = wgpuTextureCreateView(texture.getHandle(), &viewDesc);
     }

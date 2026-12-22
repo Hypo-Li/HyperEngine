@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "PhysicsShapeDesc.h"
 
 #include <Core/Math/Quaternion.h>
@@ -9,7 +10,7 @@
 namespace hyp
 {
     // 不支持 Plane 子形状。
-    class CompoundCollision : public Object
+    class HYP_API CompoundCollision : public Object
     {
         REFLECT_CLASS(CompoundCollision)
     public:
@@ -68,12 +69,12 @@ namespace hyp
         std::vector<MeshEntry> mMeshes;
     };
 
-    template <> Type* Reflection::createType<CompoundCollision::SubShapeTransform>();
-    template <> Type* Reflection::createType<CompoundCollision::BoxEntry>();
-    template <> Type* Reflection::createType<CompoundCollision::SphereEntry>();
-    template <> Type* Reflection::createType<CompoundCollision::CapsuleEntry>();
-    template <> Type* Reflection::createType<CompoundCollision::CylinderEntry>();
-    template <> Type* Reflection::createType<CompoundCollision::ConvexHullEntry>();
-    template <> Type* Reflection::createType<CompoundCollision::MeshEntry>();
-    template <> Type* Reflection::createType<CompoundCollision>();
+    template <> HYP_API Type* Reflection::createType<CompoundCollision::SubShapeTransform>();
+    template <> HYP_API Type* Reflection::createType<CompoundCollision::BoxEntry>();
+    template <> HYP_API Type* Reflection::createType<CompoundCollision::SphereEntry>();
+    template <> HYP_API Type* Reflection::createType<CompoundCollision::CapsuleEntry>();
+    template <> HYP_API Type* Reflection::createType<CompoundCollision::CylinderEntry>();
+    template <> HYP_API Type* Reflection::createType<CompoundCollision::ConvexHullEntry>();
+    template <> HYP_API Type* Reflection::createType<CompoundCollision::MeshEntry>();
+    template <> HYP_API Type* Reflection::createType<CompoundCollision>();
 }

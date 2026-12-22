@@ -59,6 +59,8 @@ namespace hyp::vk
         case rhi::ShaderStage::Vertex:   return VK_SHADER_STAGE_VERTEX_BIT;
         case rhi::ShaderStage::Fragment: return VK_SHADER_STAGE_FRAGMENT_BIT;
         case rhi::ShaderStage::Compute:  return VK_SHADER_STAGE_COMPUTE_BIT;
+        case rhi::ShaderStage::Task:     return VK_SHADER_STAGE_TASK_BIT_EXT;
+        case rhi::ShaderStage::Mesh:     return VK_SHADER_STAGE_MESH_BIT_EXT;
         default:                         return VK_SHADER_STAGE_ALL;
         }
     }
@@ -83,6 +85,12 @@ namespace hyp::vk
         case rhi::VertexFormat::Sint32x2:   return VK_FORMAT_R32G32_SINT;
         case rhi::VertexFormat::Sint32x3:   return VK_FORMAT_R32G32B32_SINT;
         case rhi::VertexFormat::Sint32x4:   return VK_FORMAT_R32G32B32A32_SINT;
+        case rhi::VertexFormat::Uint8x4:    return VK_FORMAT_R8G8B8A8_UINT;
+        case rhi::VertexFormat::Snorm8x4:   return VK_FORMAT_R8G8B8A8_SNORM;
+        case rhi::VertexFormat::Unorm8x4:   return VK_FORMAT_R8G8B8A8_UNORM;
+        case rhi::VertexFormat::Uint16x4:   return VK_FORMAT_R16G16B16A16_UINT;
+        case rhi::VertexFormat::Snorm16x4:  return VK_FORMAT_R16G16B16A16_SNORM;
+        case rhi::VertexFormat::Unorm16x4:  return VK_FORMAT_R16G16B16A16_UNORM;
         default:                            return VK_FORMAT_UNDEFINED;
         }
     }
@@ -217,6 +225,7 @@ namespace hyp::vk
         std::vector<VkPipelineShaderStageCreateInfo> shaderStages;
         shaderStages.reserve(desc.shaderStages.size());
 
+        bool hasMeshStage = false;
         for (uint32_t i = 0; i < desc.shaderStages.size(); ++i)
         {
             const rhi::ShaderModule* module = desc.shaderStages[i];
@@ -226,6 +235,8 @@ namespace hyp::vk
             rhi::ShaderStage stage = module->getStage();
             if (stage == rhi::ShaderStage::Compute)
                 continue;
+            if (stage == rhi::ShaderStage::Mesh)
+                hasMeshStage = true;
 
             VkPipelineShaderStageCreateInfo stageInfo = {};
             stageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -419,8 +430,8 @@ namespace hyp::vk
         pipelineInfo.pNext = device.getVkFeatures().dynamicRendering ? &renderingInfo : nullptr;
         pipelineInfo.stageCount = static_cast<uint32_t>(shaderStages.size());
         pipelineInfo.pStages = shaderStages.data();
-        pipelineInfo.pVertexInputState = &vertexInputInfo;
-        pipelineInfo.pInputAssemblyState = &inputAssembly;
+        pipelineInfo.pVertexInputState = hasMeshStage ? nullptr : &vertexInputInfo;
+        pipelineInfo.pInputAssemblyState = hasMeshStage ? nullptr : &inputAssembly;
         pipelineInfo.pViewportState = &viewportState;
         pipelineInfo.pRasterizationState = &rasterizer;
         pipelineInfo.pMultisampleState = &multisampling;

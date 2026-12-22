@@ -1,9 +1,10 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Texture.h"
 
 namespace hyp
 {
-    class TextureCube : public Texture
+    class HYP_API TextureCube : public Texture
     {
         REFLECT_CLASS(TextureCube)
     public:
@@ -21,9 +22,9 @@ namespace hyp
         void createTextureProxy(TextureProxyHandle handle) override;
     };
 
-    template <> Type* Reflection::createType<TextureCube>();
+    template <> HYP_API Type* Reflection::createType<TextureCube>();
 
-    std::vector<float3> equirectMapToCubemap(
+    HYP_API std::vector<float3> equirectMapToCubemap(
         std::span<const float3> equirectMapPixels,
         uint32_t width, uint32_t height,
         uint32_t cubemapSize,

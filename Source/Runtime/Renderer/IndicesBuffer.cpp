@@ -1,4 +1,4 @@
-#include "IndicesBuffer.h"
+#include <Renderer/IndicesBuffer.h>
 
 #include <Core/Common/LogSystem.h>
 
@@ -22,7 +22,7 @@ namespace hyp
 
         if (indices.size() > kCapacity)
         {
-            LOG_ERROR("IndicesBuffer::upload: 数据量超出固定容量({} > {}), 这次上传被丢弃", indices.size(), kCapacity);
+            LOG_ERROR("IndicesBuffer::upload: data exceeds the fixed capacity ({} > {}); this upload is dropped", indices.size(), kCapacity);
             return false;
         }
 

@@ -441,7 +441,7 @@ void invokeGenerateNormalMap(
 }
 
 #define INVOKE_GENERATE(FORMAT, IS_SRGB) \
-    invokeGenerate<PixelFormat::FORMAT, IS_SRGB>(srcWidth, srcHeight, srcDepth, srcData, dstMips, mipCount, filter)
+    invokeGenerate<PixelFormat::FORMAT, IS_SRGB>(srcWidth, srcHeight, srcDepth, srcData, dstMips, mipCount, filter, coverageThresholds)
 
 #define CASE_FORMAT(FORMAT) \
     case PixelFormat::FORMAT: \
@@ -464,7 +464,8 @@ void invokeGenerateNormalMap(
             std::span<const uint8_t> srcData,
             std::span<uint8_t> dstMips,
             uint32_t mipCount,
-            MipmapFilter filter
+            MipmapFilter filter,
+            const float4& coverageThresholds
         )
         {
             if (compressionPreset == CompressionPreset::Normal_Map)
@@ -651,7 +652,8 @@ void invokeGenerateNormalMap(
                     srcLayer,
                     dstLayer,
                     mipCount,
-                    filter
+                    filter,
+                    texture.getAlphaCoverageThresholds()
                 );
             }
 

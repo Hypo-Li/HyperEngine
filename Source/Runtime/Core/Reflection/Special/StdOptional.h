@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../Special.h"
 
 namespace hyp
@@ -8,7 +9,7 @@ namespace hyp
         using type = T;
     };
 
-    class StdOptional : public Special
+    class HYP_TYPE_API StdOptional : public Special
     {
     public:
         virtual Type* getValueType() const = 0;
@@ -17,6 +18,11 @@ namespace hyp
         virtual const void* getValuePtr(const void* instance) const = 0;
         virtual void setValue(void* instance, const void* value) const = 0;
         virtual void reset(void* instance) const = 0;
+        virtual bool hasObjectReferences() const override
+        {
+            Type* valueType = getValueType();
+            return valueType->getKind() == Type::Kind::Class || valueType->hasObjectReferences();
+        }
 
     protected:
         StdOptional(HString name, size_t size) : Special(name, size, Case::StdOptional) {}
@@ -25,7 +31,7 @@ namespace hyp
     template <typename T> requires is_instance_of_v<T, std::optional>
     class TStdOptional : public StdOptional
     {
-        friend class Reflection;
+        friend struct TSpecialReflector<T>;
         using Element = container_traits_t<T>;
     public:
         virtual void construct(void* instance) const override
@@ -83,5 +89,11 @@ namespace hyp
         }
 
         TStdOptional() : StdOptional(getName(), sizeof(std::optional<Element>)) {}
+    };
+
+    template <typename T> requires is_instance_of_v<T, std::optional>
+    struct TSpecialReflector<T>
+    {
+        static Type* create() { return new TStdOptional<T>; }
     };
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <vector>
 #include <unordered_map>
 #include <span>
@@ -7,14 +8,14 @@
 
 namespace hyp::rg
 {
-    class DAG
+    class HYP_API DAG
     {
     public:
         DAG(Arena& arena);
 
         Arena& getArena() noexcept { return mArena; }
 
-        class Node
+        class HYP_API Node
         {
             friend class DAG;
         public:

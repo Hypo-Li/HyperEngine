@@ -5,8 +5,10 @@
 
 namespace hyp
 {
+    inline constexpr float kFloatParameterDragSpeed = 0.01f;
+
     // 当前生效的共享标签列宽比例(0~1)——所有属性表共用同一个值, 拖动任意一张表的分隔条
-    // 都会改这一个值, 下一帧起所有属性表都会用新比例重新排版。默认 0.35f。
+    // 都会改这一个值, 下一帧起所有属性表都会用新比例重新排版。默认 0.45f。
     float GetPropertyLabelWidthRatio() noexcept;
 
     // 开一张三列的属性表(Label 列 + Value 列 + Reset 列), 列宽比例/排版策略全局统一——
@@ -59,6 +61,11 @@ namespace hyp
     // "FrameHeight * rowMultiplier + ItemSpacing.y * (rowMultiplier - 1)" 换算(N 行框线控件叠起来,
     // 中间 N-1 条行间距), 调用方不需要自己拼像素值。
     void BeginPropertyRow(const char* label, float rowMultiplier = 1.0f);
+
+    // 返回 true 时必须配对调用 EndPropertyGroupRow()。
+    bool BeginPropertyGroupRow(const char* label);
+
+    void EndPropertyGroupRow();
 
     // 在这一行的 Reset 列画重置按钮: value 等于 defaultValue 时什么都不画(不是画一个
     // disabled 的按钮), 不等于时画一个可点的 ↩, 点击后把 value 设为 defaultValue 并返回

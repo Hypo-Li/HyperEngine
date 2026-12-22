@@ -1,4 +1,5 @@
 #include "GLTFLoader.h"
+#include "MeshOptimizer.h"
 
 // AssetInterchange 是唯一链接 tinygltf 的模块, 实现宏在这一份 .cpp 里定义一次——
 // 多个 .cpp 都定义会导致重复符号链接错误
@@ -12,21 +13,28 @@
 #include <Core/Common/LogSystem.h>
 #include <Core/Math/Vector.h>
 #include <Core/Object/Object.h>
+#include <Core/Object/GarbageCollector.h>
 #include <Engine/Context.h>
 #include <Engine/Material/MaterialInstance.h>
 #include <Engine/Material/MaterialTemplate.h>
+#include <Engine/Physics/ConvexHull.h>
 #include <Engine/Texture/SampleState.h>
 #include <Engine/Texture/Texture2D.h>
 
 #define GLM_ENABLE_EXPERIMENTAL
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <glm/gtx/matrix_decompose.hpp>
 
 #include <cassert>
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <execution>
 #include <unordered_map>
 
 namespace hyp::ed
@@ -141,9 +149,7 @@ namespace hyp::ed
             return {};
         }
 
-        // 索引统一读成 uint32_t——最终存进 Mesh 时再根据 needsUint32 决定是压回 Uint16 还是
-        // 保持 Uint32, 这里先不丢精度
-        std::vector<uint32_t> readIndices(const tinygltf::Model& model, int accessorIndex, bool& outNeedsUint32)
+        std::vector<uint32_t> readIndices(const tinygltf::Model& model, int accessorIndex)
         {
             std::vector<uint32_t> result;
             if (accessorIndex < 0 || static_cast<size_t>(accessorIndex) >= model.accessors.size())
@@ -174,7 +180,6 @@ namespace hyp::ed
                     break;
                 case TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT:
                     result[i] = *reinterpret_cast<const uint32_t*>(element);
-                    outNeedsUint32 = true;
                     break;
                 default:
                     break;
@@ -383,6 +388,95 @@ namespace hyp::ed
             return result;
         }
 
+        // glTF 节点的局部变换矩阵, 仍在 glTF 坐标系下(列主序)
+        float4x4 readNodeLocalMatrix(const tinygltf::Node& node)
+        {
+            if (node.matrix.size() == 16)
+            {
+                glm::dmat4 m;
+                std::memcpy(&m, node.matrix.data(), sizeof(double) * 16);
+                return float4x4(m);
+            }
+
+            const glm::dvec3 translation = node.translation.size() == 3
+                ? glm::dvec3(node.translation[0], node.translation[1], node.translation[2])
+                : glm::dvec3(0.0);
+            const glm::dquat rotation = node.rotation.size() == 4
+                ? glm::dquat(node.rotation[3], node.rotation[0], node.rotation[1], node.rotation[2])
+                : glm::dquat(1.0, 0.0, 0.0, 0.0);
+            const glm::dvec3 scale = node.scale.size() == 3
+                ? glm::dvec3(node.scale[0], node.scale[1], node.scale[2])
+                : glm::dvec3(1.0);
+            return float4x4(glm::translate(glm::dmat4(1.0), translation) * glm::mat4_cast(rotation) * glm::scale(glm::dmat4(1.0), scale));
+        }
+
+        struct MeshInstance
+        {
+            size_t meshIndex;
+            float4x4 world;
+            std::string nodeName;
+            int skinIndex;
+        };
+
+        std::vector<MeshInstance> collectMeshInstances(const tinygltf::Model& model)
+        {
+            std::vector<int> roots;
+            if (!model.scenes.empty())
+            {
+                const int sceneIndex = model.defaultScene >= 0 && static_cast<size_t>(model.defaultScene) < model.scenes.size() ? model.defaultScene : 0;
+                roots = model.scenes[sceneIndex].nodes;
+            }
+            else
+            {
+                std::vector<bool> isChild(model.nodes.size(), false);
+                for (const tinygltf::Node& node : model.nodes)
+                {
+                    for (int child : node.children)
+                    {
+                        if (child >= 0 && static_cast<size_t>(child) < isChild.size())
+                            isChild[child] = true;
+                    }
+                }
+                for (size_t i = 0; i < model.nodes.size(); ++i)
+                {
+                    if (!isChild[i])
+                        roots.push_back(static_cast<int>(i));
+                }
+            }
+
+            struct PendingNode
+            {
+                int node;
+                float4x4 parentWorld;
+            };
+            std::vector<PendingNode> stack;
+            for (int root : roots)
+                stack.push_back({ root, float4x4(1.0f) });
+
+            std::vector<MeshInstance> instances;
+            std::vector<bool> referenced(model.meshes.size(), false);
+            while (!stack.empty())
+            {
+                const PendingNode pending = stack.back();
+                stack.pop_back();
+                if (pending.node < 0 || static_cast<size_t>(pending.node) >= model.nodes.size())
+                    continue;
+                const tinygltf::Node& node = model.nodes[pending.node];
+                const float4x4 world = pending.parentWorld * readNodeLocalMatrix(node);
+                if (node.mesh >= 0 && static_cast<size_t>(node.mesh) < model.meshes.size())
+                {
+                    instances.push_back({ static_cast<size_t>(node.mesh), world, node.name, node.skin });
+                    referenced[node.mesh] = true;
+                }
+                for (int child : node.children)
+                    stack.push_back({ child, world });
+            }
+            for (size_t i = 0; i < model.meshes.size(); ++i)
+                if (!referenced[i])
+                    instances.push_back({ i, float4x4(1.0f), {}, -1 });
+            return instances;
+        }
+
         struct GLTFPrimitiveData
         {
             std::vector<float3> positions;
@@ -392,13 +486,15 @@ namespace hyp::ed
             std::vector<float4> colors;  // 为空表示这个 primitive 没有 COLOR_0
             std::vector<uint4> joints;   // 为空表示没有读 JOINTS_0(非蒙皮导入, 或蒙皮属性缺失/顶点数对不上)
             std::vector<float4> weights; // 为空表示没有读 WEIGHTS_0, 情况同上
+            std::vector<uint4> joints1;  // 第二组骨骼影响(JOINTS_1), 为空表示没有
+            std::vector<float4> weights1;
             std::vector<uint32_t> indices;
-            bool needsUint32Index = false;
             int materialIndex = -1;
         };
 
         // JOINTS_0/WEIGHTS_0 缺一, 或顶点数跟 POSITION 对不上, 都视为没有蒙皮数据(joints/weights 留空)
-        std::optional<GLTFPrimitiveData> readGLTFPrimitive(const tinygltf::Model& model, const tinygltf::Primitive& gltfPrimitive, bool readSkinning)
+        // nodeWorld 非空时, 把 glTF 坐标系下的节点世界矩阵烘进顶点(位置/法线/切线)后才做轴转换
+        std::optional<GLTFPrimitiveData> readGLTFPrimitive(const tinygltf::Model& model, const tinygltf::Primitive& gltfPrimitive, bool readSkinning, const float4x4* nodeWorld = nullptr)
         {
             if (gltfPrimitive.mode != TINYGLTF_MODE_TRIANGLES)
                 return std::nullopt;
@@ -412,6 +508,16 @@ namespace hyp::ed
             if (primitive.positions.empty())
                 return std::nullopt;
             size_t vertexCount = primitive.positions.size();
+
+            // 法线按逆转置矩阵变换(非均匀缩放下才正确); 行列式为负(镜像)时三角形绕序要翻转, 切线手性要取反
+            const glm::mat3 linear = nodeWorld ? glm::mat3(*nodeWorld) : glm::mat3(1.0f);
+            const glm::mat3 normalMatrix = glm::transpose(glm::inverse(linear));
+            const bool mirrored = nodeWorld && glm::determinant(linear) < 0.0f;
+            if (nodeWorld)
+            {
+                for (float3& position : primitive.positions)
+                    position = float3(*nodeWorld * float4(position, 1.0f));
+            }
             for (float3& position : primitive.positions)
                 position = gltfToEngineAxis(position);
 
@@ -422,7 +528,11 @@ namespace hyp::ed
             if (normalIt != gltfPrimitive.attributes.end())
             {
                 for (float3& normal : primitive.normals)
+                {
+                    if (nodeWorld)
+                        normal = glm::normalize(normalMatrix * normal);
                     normal = gltfToEngineAxis(normal);
+                }
             }
 
             auto tangentIt = gltfPrimitive.attributes.find("TANGENT");
@@ -434,8 +544,15 @@ namespace hyp::ed
             {
                 for (float4& tangent : primitive.tangents)
                 {
-                    float3 converted = gltfToEngineAxis(float3(tangent.x, tangent.y, tangent.z));
-                    tangent = float4(converted, tangent.w);
+                    float3 direction(tangent.x, tangent.y, tangent.z);
+                    float handedness = tangent.w;
+                    if (nodeWorld)
+                    {
+                        direction = glm::normalize(linear * direction);
+                        if (mirrored)
+                            handedness = -handedness;
+                    }
+                    tangent = float4(gltfToEngineAxis(direction), handedness);
                 }
             }
 
@@ -462,11 +579,48 @@ namespace hyp::ed
                         primitive.weights.clear();
                     }
                 }
+
+                auto joints1It = gltfPrimitive.attributes.find("JOINTS_1");
+                auto weights1It = gltfPrimitive.attributes.find("WEIGHTS_1");
+                if (!primitive.joints.empty() && joints1It != gltfPrimitive.attributes.end() && weights1It != gltfPrimitive.attributes.end())
+                {
+                    primitive.joints1 = readJoints(model, joints1It->second);
+                    primitive.weights1 = readVec4(model, weights1It->second);
+                    if (primitive.joints1.size() != vertexCount || primitive.weights1.size() != vertexCount)
+                    {
+                        primitive.joints1.clear();
+                        primitive.weights1.clear();
+                    }
+                }
             }
 
-            primitive.indices = readIndices(model, gltfPrimitive.indices, primitive.needsUint32Index);
+            primitive.indices = readIndices(model, gltfPrimitive.indices);
             if (primitive.indices.empty())
                 return std::nullopt;
+            if (primitive.indices.size() % 3 != 0)
+            {
+                LOG_ERROR("[GLTFLoader] Primitive index count is not divisible by 3");
+                return std::nullopt;
+            }
+            for (uint32_t index : primitive.indices)
+            {
+                if (index >= vertexCount)
+                {
+                    LOG_ERROR("[GLTFLoader] Primitive has an out-of-range vertex index");
+                    return std::nullopt;
+                }
+            }
+
+            const size_t removedTriangles = removeDegenerateTriangles(primitive.positions, primitive.indices, readSkinning);
+            if (removedTriangles > 0)
+                LOG_INFO("[GLTFLoader] Removed {} degenerate triangles", removedTriangles);
+            if (primitive.indices.empty())
+                return std::nullopt;
+            if (mirrored)
+            {
+                for (size_t i = 0; i + 2 < primitive.indices.size(); i += 3)
+                    std::swap(primitive.indices[i + 1], primitive.indices[i + 2]);
+            }
 
             if (!hasTangent && primitive.normals.size() == vertexCount && primitive.texCoord0s.size() == vertexCount)
                 calculateTangents(primitive.positions, primitive.normals, primitive.texCoord0s, primitive.indices, primitive.tangents);
@@ -501,42 +655,224 @@ namespace hyp::ed
                 return BlendMode::Translucent;
             return BlendMode::Opaque;
         }
+
+        struct GLTFClearCoat
+        {
+            double factor = 0.0;
+            double roughnessFactor = 0.0;
+            int textureIndex = -1;
+            int roughnessTextureIndex = -1;
+            int normalTextureIndex = -1;
+            double normalScale = 1.0;
+        };
+
+        std::optional<GLTFClearCoat> readClearCoat(const tinygltf::Material& gltfMaterial)
+        {
+            auto extensionIt = gltfMaterial.extensions.find("KHR_materials_clearcoat");
+            if (extensionIt == gltfMaterial.extensions.end())
+                return std::nullopt;
+
+            const tinygltf::Value& extension = extensionIt->second;
+            GLTFClearCoat clearCoat;
+
+            auto readNumber = [&extension](const char* key, double& out)
+            {
+                const tinygltf::Value& value = extension.Get(key);
+                if (value.IsNumber())
+                    out = value.GetNumberAsDouble();
+            };
+            auto readTexture = [&extension](const char* key, int& index, double* scale)
+            {
+                const tinygltf::Value& info = extension.Get(key);
+                if (!info.IsObject())
+                    return;
+
+                const tinygltf::Value& indexValue = info.Get("index");
+                if (indexValue.IsNumber())
+                    index = indexValue.GetNumberAsInt();
+                if (scale)
+                {
+                    const tinygltf::Value& scaleValue = info.Get("scale");
+                    if (scaleValue.IsNumber())
+                        *scale = scaleValue.GetNumberAsDouble();
+                }
+            };
+
+            readNumber("clearcoatFactor", clearCoat.factor);
+            readNumber("clearcoatRoughnessFactor", clearCoat.roughnessFactor);
+            readTexture("clearcoatTexture", clearCoat.textureIndex, nullptr);
+            readTexture("clearcoatRoughnessTexture", clearCoat.roughnessTextureIndex, nullptr);
+            readTexture("clearcoatNormalTexture", clearCoat.normalTextureIndex, &clearCoat.normalScale);
+            return clearCoat;
+        }
     }
 
     GLTFLoader::GLTFLoader() = default;
 
     GLTFLoader::~GLTFLoader() = default;
 
-    MaterialTemplate* GLTFLoader::getGltfPbrTemplate()
+    std::optional<GLTFConvexHullLoadResult> GLTFLoader::loadConvexHulls(
+        const std::filesystem::path& path, float convexRadius)
     {
-        if (mGltfPbrMaterialTemplate)
-            return mGltfPbrMaterialTemplate.get();
+        NoGCGuard guard(GarbageCollector::get());
+        tinygltf::TinyGLTF loader;
+        tinygltf::Model model;
+        std::string error;
+        std::string warning;
+        std::string extension = path.extension().string();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const std::u8string utf8Path = path.u8string();
+        const std::string filename(utf8Path.begin(), utf8Path.end());
+        const bool loaded = extension == ".glb"
+            ? loader.LoadBinaryFromFile(&model, &error, &warning, filename)
+            : loader.LoadASCIIFromFile(&model, &error, &warning, filename);
+        if (!warning.empty())
+            LOG_WARN("[GLTFLoader] {}: {}", filename, warning);
+        if (!loaded)
+        {
+            LOG_ERROR("[GLTFLoader] Failed to load convex hull source {}: {}", filename, error);
+            return std::nullopt;
+        }
+        if (!std::isfinite(convexRadius) || convexRadius < 0.0f)
+        {
+            LOG_ERROR("[GLTFLoader] Invalid convex radius for {}", path.string());
+            return std::nullopt;
+        }
 
-        Asset* asset = Context::get().getAssetManager().getAsset("Engine/Materials/GLTFMaterial");
-        assert(asset && "Engine/Materials/GLTFMaterial 是引擎内置资产, 缺失说明 Engine 资产目录没有正确部署");
-        mGltfPbrMaterialTemplate = asset->getOrLoadRootObject<MaterialTemplate>();
-        return mGltfPbrMaterialTemplate.get();
+        GLTFConvexHullLoadResult result;
+        for (const MeshInstance& instance : collectMeshInstances(model))
+        {
+            const size_t meshIndex = instance.meshIndex;
+            const tinygltf::Mesh& mesh = model.meshes[meshIndex];
+            const float4x4* nodeWorld = &instance.world;
+            std::vector<float3> points;
+            for (const tinygltf::Primitive& primitive : mesh.primitives)
+            {
+                const auto positionIt = primitive.attributes.find("POSITION");
+                if (primitive.mode != TINYGLTF_MODE_TRIANGLES || positionIt == primitive.attributes.end()
+                    || primitive.indices < 0 || static_cast<size_t>(primitive.indices) >= model.accessors.size())
+                {
+                    LOG_ERROR("[GLTFLoader] Mesh {} has a primitive without indexed triangles and POSITION", meshIndex);
+                    return std::nullopt;
+                }
+                const tinygltf::Accessor& indexAccessor = model.accessors[primitive.indices];
+                if (indexAccessor.componentType != TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE
+                    && indexAccessor.componentType != TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT
+                    && indexAccessor.componentType != TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT)
+                {
+                    LOG_ERROR("[GLTFLoader] Mesh {} has an unsupported index type", meshIndex);
+                    return std::nullopt;
+                }
+                const std::vector<float3> vertices = readVec3(model, positionIt->second);
+                const std::vector<uint32_t> indices = readIndices(model, primitive.indices);
+                if (vertices.empty() || indices.empty() || indices.size() % 3 != 0)
+                {
+                    LOG_ERROR("[GLTFLoader] Mesh {} has empty or invalid indexed geometry", meshIndex);
+                    return std::nullopt;
+                }
+                for (uint32_t index : indices)
+                {
+                    if (index >= vertices.size())
+                    {
+                        LOG_ERROR("[GLTFLoader] Mesh {} has an out-of-range vertex index", meshIndex);
+                        return std::nullopt;
+                    }
+                    float3 point = vertices[index];
+                    if (nodeWorld)
+                        point = float3(*nodeWorld * float4(point, 1.0f));
+                    point = gltfToEngineAxis(point);
+                    if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
+                    {
+                        LOG_ERROR("[GLTFLoader] Mesh {} has a non-finite position", meshIndex);
+                        return std::nullopt;
+                    }
+                    points.push_back(point);
+                }
+            }
+            std::sort(points.begin(), points.end(), [](const float3& a, const float3& b)
+            {
+                if (a.x != b.x) return a.x < b.x;
+                if (a.y != b.y) return a.y < b.y;
+                return a.z < b.z;
+            });
+            points.erase(std::unique(points.begin(), points.end(), [](const float3& a, const float3& b)
+            {
+                return a.x == b.x && a.y == b.y && a.z == b.z;
+            }), points.end());
+            if (points.size() < 4)
+            {
+                LOG_ERROR("[GLTFLoader] Mesh {} has fewer than four unique points", meshIndex);
+                return std::nullopt;
+            }
+            if (!ConvexHull::canCreateShape(points, convexRadius))
+            {
+                LOG_ERROR("[GLTFLoader] Mesh {} cannot form a valid convex hull", meshIndex);
+                return std::nullopt;
+            }
+            ConvexHull* hull = createObject<ConvexHull>(nullptr);
+            hull->setConvexRadius(convexRadius);
+            hull->setPoints(std::move(points));
+            result.hulls.push_back(std::move(hull));
+            result.names.push_back(!instance.nodeName.empty() ? instance.nodeName : (!mesh.name.empty() ? mesh.name : "ConvexHull" + std::to_string(meshIndex)));
+        }
+        if (result.hulls.empty())
+        {
+            LOG_ERROR("[GLTFLoader] {} contains no meshes to import as convex hulls", path.string());
+            return std::nullopt;
+        }
+        for (ConvexHull* hull : result.hulls)
+            result.roots.push_back(std::make_shared<GCScopeRoot>(GarbageCollector::get(), hull));
+        return result;
+    }
+
+    MaterialTemplate* GLTFLoader::getGltfMaterialTemplate(bool clearCoat, BlendMode blendMode)
+    {
+        static constexpr const char* paths[2][3] = {
+            { "Engine/Materials/MT_GLTF_Standard_Opaque", "Engine/Materials/MT_GLTF_Standard_Masked", "Engine/Materials/MT_GLTF_Standard_Translucent" },
+            { "Engine/Materials/MT_GLTF_ClearCoat_Opaque", "Engine/Materials/MT_GLTF_ClearCoat_Masked", "Engine/Materials/MT_GLTF_ClearCoat_Translucent" }
+        };
+        const size_t column = blendMode == BlendMode::Masked ? 1 : blendMode == BlendMode::Translucent ? 2 : 0;
+        GltfTemplateEntry& entry = mGltfMaterialTemplates[clearCoat][column];
+        if (entry.material)
+            return entry.material;
+
+        const char* path = paths[clearCoat][column];
+        Asset* asset = Context::get().getAssetManager().getAsset(path);
+        MaterialTemplate* material = asset ? asset->getOrLoadRootObject<MaterialTemplate>() : nullptr;
+        if (!material || material->getBlendMode() != blendMode)
+        {
+            LOG_ERROR("[GLTFLoader] Missing material template or incorrect blend mode: {}", path);
+            return nullptr;
+        }
+        entry.root = std::make_unique<GCScopeRoot>(GarbageCollector::get(), material);
+        entry.material = material;
+        return material;
     }
 
     MaterialTemplate* GLTFLoader::getWorldGridTemplate()
     {
         if (mWorldGridMaterialTemplate)
-            return mWorldGridMaterialTemplate.get();
+            return mWorldGridMaterialTemplate;
 
         Asset* asset = Context::get().getAssetManager().getAsset("Engine/Materials/WorldGridMaterial");
         assert(asset && "Engine/Materials/WorldGridMaterial 是引擎内置资产, 缺失说明 Engine 资产目录没有正确部署");
         mWorldGridMaterialTemplate = asset->getOrLoadRootObject<MaterialTemplate>();
-        return mWorldGridMaterialTemplate.get();
+        if (mWorldGridMaterialTemplate)
+            mWorldGridMaterialTemplateRoot = std::make_unique<GCScopeRoot>(GarbageCollector::get(), mWorldGridMaterialTemplate);
+        return mWorldGridMaterialTemplate;
     }
 
-    TRef<Texture2D> GLTFLoader::getOrImportTexture(
+    Texture2D* GLTFLoader::getOrImportTexture(
         const tinygltf::Model& model,
         int gltfTextureIndex,
         bool isSRGB,
         CompressionPreset preset,
-        std::unordered_map<uint64_t, TRef<Texture2D>>& textureCache,
-        std::vector<TRef<Texture2D>>& outTextures,
-        std::vector<std::string>& outTextureNames
+        std::unordered_map<uint64_t, Texture2D*>& textureCache,
+        std::vector<Texture2D*>& outTextures,
+        std::vector<std::string>& outTextureNames,
+        std::vector<std::function<void()>>& outPendingBakes,
+        float alphaCoverageThreshold
     )
     {
         if (gltfTextureIndex < 0 || static_cast<size_t>(gltfTextureIndex) >= model.textures.size())
@@ -547,7 +883,9 @@ namespace hyp::ed
             return nullptr;
 
         const bool isNormalMap = preset == CompressionPreset::Normal_Map;
-        uint64_t cacheKey = (static_cast<uint64_t>(gltfTexture.source) << 2) | (isNormalMap ? 2u : 0u) | (isSRGB ? 1u : 0u);
+        uint64_t cacheKey = (static_cast<uint64_t>(gltfTexture.source) << 34)
+            | (static_cast<uint64_t>(std::bit_cast<uint32_t>(alphaCoverageThreshold)) << 2)
+            | (isNormalMap ? 2u : 0u) | (isSRGB ? 1u : 0u);
         auto it = textureCache.find(cacheKey);
         if (it != textureCache.end())
             return it->second;
@@ -556,38 +894,44 @@ namespace hyp::ed
         if (gltfImage.image.empty() || gltfImage.width <= 0 || gltfImage.height <= 0)
             return nullptr;
 
-        // tinygltf(经由内置的 stb_image)已经把 PNG/JPEG 解码成按行紧凑排列的像素数据,
-        // component 是实际解出来的通道数(1~4)——这里统一转成 4 通道 RGBA8, 免得 3 通道
-        // 格式在不同 GPU 上的对齐/支持情况不一致
-        int width = gltfImage.width;
-        int height = gltfImage.height;
-        int srcComponents = gltfImage.component;
-        std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
-        for (int i = 0; i < width * height; ++i)
-        {
-            uint8_t r = 0, g = 0, b = 0, a = 255;
-            const uint8_t* src = gltfImage.image.data() + static_cast<size_t>(i) * srcComponents;
-            switch (srcComponents)
-            {
-            case 1: r = g = b = src[0]; break;
-            case 2: r = g = b = src[0]; a = src[1]; break;
-            case 3: r = src[0]; g = src[1]; b = src[2]; break;
-            case 4: r = src[0]; g = src[1]; b = src[2]; a = src[3]; break;
-            default: break;
-            }
-            pixels[static_cast<size_t>(i) * 4 + 0] = r;
-            pixels[static_cast<size_t>(i) * 4 + 1] = g;
-            pixels[static_cast<size_t>(i) * 4 + 2] = b;
-            pixels[static_cast<size_t>(i) * 4 + 3] = a;
-        }
+        const int width = gltfImage.width;
+        const int height = gltfImage.height;
 
-        TRef<Texture2D> texture = createObject<Texture2D>(nullptr);
+        Texture2D* texture = createObject<Texture2D>(nullptr);
         texture->initialize(static_cast<uint32_t>(width), static_cast<uint32_t>(height), PixelFormat::RGBA8_UNORM);
         texture->setSRGB(isSRGB);
         texture->setCompressionPreset(preset);
         texture->setFlipGreenChannel(isNormalMap);
-        texture->setSourcePixels(std::move(pixels));
-        texture->bakeMips();
+        texture->setAlphaCoverageThresholds(float4(0.0f, 0.0f, 0.0f, alphaCoverageThreshold));
+
+        outPendingBakes.push_back([texture = texture, &gltfImage, width, height]()
+        {
+            // tinygltf(经由内置的 stb_image)已经把 PNG/JPEG 解码成按行紧凑排列的像素数据,
+            // component 是实际解出来的通道数(1~4)——这里统一转成 4 通道 RGBA8, 免得 3 通道
+            // 格式在不同 GPU 上的对齐/支持情况不一致
+            const int srcComponents = gltfImage.component;
+            std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
+            for (int i = 0; i < width * height; ++i)
+            {
+                uint8_t r = 0, g = 0, b = 0, a = 255;
+                const uint8_t* src = gltfImage.image.data() + static_cast<size_t>(i) * srcComponents;
+                switch (srcComponents)
+                {
+                case 1: r = g = b = src[0]; break;
+                case 2: r = g = b = src[0]; a = src[1]; break;
+                case 3: r = src[0]; g = src[1]; b = src[2]; break;
+                case 4: r = src[0]; g = src[1]; b = src[2]; a = src[3]; break;
+                default: break;
+                }
+                pixels[static_cast<size_t>(i) * 4 + 0] = r;
+                pixels[static_cast<size_t>(i) * 4 + 1] = g;
+                pixels[static_cast<size_t>(i) * 4 + 2] = b;
+                pixels[static_cast<size_t>(i) * 4 + 3] = a;
+            }
+
+            texture->setSourcePixels(std::move(pixels));
+            texture->ensureMips();
+        });
 
         SampleState sampleState;
         sampleState.filter = Filter::Anisotropic;
@@ -600,26 +944,58 @@ namespace hyp::ed
         texture->setSampleState(sampleState);
 
         outTextures.push_back(texture);
-        outTextureNames.push_back(!gltfImage.name.empty() ? gltfImage.name : "Texture" + std::to_string(gltfTextureIndex));
+        std::string textureName = gltfImage.name;
+        // Image names often include the source file extension. Keep meaningful dots
+        // in the stem, and avoid filesystem::path's locale conversion for UTF-8 names.
+        const size_t separator = textureName.find_last_of("/\\");
+        if (separator != std::string::npos)
+            textureName.erase(0, separator + 1);
+        const size_t dot = textureName.find_last_of('.');
+        if (dot != std::string::npos && dot > 0)
+        {
+            std::string extension = textureName.substr(dot);
+            std::transform(extension.begin(), extension.end(), extension.begin(),
+                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (extension == ".png" || extension == ".jpg" || extension == ".jpeg"
+                || extension == ".webp" || extension == ".bmp" || extension == ".tga"
+                || extension == ".ktx" || extension == ".ktx2")
+                textureName.resize(dot);
+        }
+        if (textureName.empty())
+            textureName = "Texture" + std::to_string(gltfTextureIndex);
+        outTextureNames.push_back(std::move(textureName));
         textureCache.emplace(cacheKey, texture);
         return texture;
     }
 
-    TRef<MaterialInstance> GLTFLoader::importMaterial(
+    MaterialInstance* GLTFLoader::importMaterial(
         const tinygltf::Model& model,
         const tinygltf::Material& gltfMaterial,
-        std::unordered_map<uint64_t, TRef<Texture2D>>& textureCache,
-        std::vector<TRef<Texture2D>>& outTextures,
-        std::vector<std::string>& outTextureNames
+        std::unordered_map<uint64_t, Texture2D*>& textureCache,
+        std::vector<Texture2D*>& outTextures,
+        std::vector<std::string>& outTextureNames,
+        std::vector<std::function<void()>>& outPendingBakes
     )
     {
-        MaterialTemplate* materialTemplate = getGltfPbrTemplate();
+        const BlendMode blendMode = convertAlphaMode(gltfMaterial.alphaMode);
 
-        TRef<MaterialInstance> materialInstance = createObject<MaterialInstance>(nullptr);
+        std::optional<GLTFClearCoat> clearCoat = readClearCoat(gltfMaterial);
+        if (clearCoat && clearCoat->factor <= 0.0)
+            clearCoat.reset();
+
+        MaterialTemplate* materialTemplate = getGltfMaterialTemplate(clearCoat.has_value(), blendMode);
+        if (!materialTemplate)
+            return nullptr;
+
+        MaterialInstance* materialInstance = createObject<MaterialInstance>(nullptr);
         materialInstance->setTemplate(materialTemplate);
+        auto setOverride = [&materialInstance, materialTemplate](HString name, const MaterialParameterValue& value)
+        {
+            materialInstance->setParameterOverriddenValue(materialTemplate->getParameterIndex(name), value);
+        };
 
         const auto& pbr = gltfMaterial.pbrMetallicRoughness;
-        materialInstance->setParameterOverriddenValue(
+        setOverride(
             "BaseColorFactor",
             float4(
                 static_cast<float>(pbr.baseColorFactor[0]),
@@ -628,9 +1004,9 @@ namespace hyp::ed
                 static_cast<float>(pbr.baseColorFactor[3])
             )
         );
-        materialInstance->setParameterOverriddenValue("MetallicFactor", static_cast<float>(pbr.metallicFactor));
-        materialInstance->setParameterOverriddenValue("RoughnessFactor", static_cast<float>(pbr.roughnessFactor));
-        materialInstance->setParameterOverriddenValue(
+        setOverride("MetallicFactor", static_cast<float>(pbr.metallicFactor));
+        setOverride("RoughnessFactor", static_cast<float>(pbr.roughnessFactor));
+        setOverride(
             "EmissiveFactor",
             float3(
                 static_cast<float>(gltfMaterial.emissiveFactor[0]),
@@ -641,34 +1017,52 @@ namespace hyp::ed
 
         // baseColor/emissive 是色彩类贴图, 要按 sRGB 解码; metallicRoughness/normal/occlusion
         // 存的是线性数据(法线额外用 Normal_Map 压缩预设), 不能当 sRGB 处理
-        if (TRef<Texture2D> texture = getOrImportTexture(model, pbr.baseColorTexture.index, true, CompressionPreset::Default, textureCache, outTextures, outTextureNames))
-            materialInstance->setParameterOverriddenValue("BaseColor", texture.get());
+        const float baseColorCoverageThreshold = blendMode == BlendMode::Masked ? static_cast<float>(gltfMaterial.alphaCutoff) : 0.0f;
+        if (Texture2D* texture = getOrImportTexture(model, pbr.baseColorTexture.index, true, CompressionPreset::Default, textureCache, outTextures, outTextureNames, outPendingBakes, baseColorCoverageThreshold))
+            setOverride("BaseColor", texture);
 
         // metallic(B)/roughness(G) 是两个互相独立、高度可见的标量通道(direct 影响高光响应,
         // 条带在这里比在 baseColor 上明显得多)——BC1/BC3 的 RGB 共享端点编码会让两个通道互相
         // 拖累精度, BC7 逐分区独立编码, 是这两个通道能拿到的最好的块压缩选项。
-        if (TRef<Texture2D> texture = getOrImportTexture(model, pbr.metallicRoughnessTexture.index, false, CompressionPreset::High_Quality, textureCache, outTextures, outTextureNames))
-            materialInstance->setParameterOverriddenValue("MetallicRoughness", texture.get());
+        if (Texture2D* texture = getOrImportTexture(model, pbr.metallicRoughnessTexture.index, false, CompressionPreset::High_Quality, textureCache, outTextures, outTextureNames, outPendingBakes))
+            setOverride("MetallicRoughness", texture);
 
-        if (TRef<Texture2D> texture = getOrImportTexture(model, gltfMaterial.normalTexture.index, false, CompressionPreset::Normal_Map, textureCache, outTextures, outTextureNames))
+        if (Texture2D* texture = getOrImportTexture(model, gltfMaterial.normalTexture.index, false, CompressionPreset::Normal_Map, textureCache, outTextures, outTextureNames, outPendingBakes))
         {
-            materialInstance->setParameterOverriddenValue("Normal", texture.get());
-            materialInstance->setParameterOverriddenValue("NormalScale", static_cast<float>(gltfMaterial.normalTexture.scale));
+            setOverride("Normal", texture);
+            setOverride("NormalScale", static_cast<float>(gltfMaterial.normalTexture.scale));
         }
 
-        // shader 只读 .r(见 GLTFMaterial 材质源码), Grayscale 对应 BC4——单通道格式, 存储只有
+        // shader 只读 .r, Grayscale 对应 BC4——单通道格式, 存储只有
         // Default(BC3/BC1)的一半, 没有理由为一张只有一个有效通道的贴图去存 RGBA。
-        if (TRef<Texture2D> texture = getOrImportTexture(model, gltfMaterial.occlusionTexture.index, false, CompressionPreset::Grayscale, textureCache, outTextures, outTextureNames))
+        if (Texture2D* texture = getOrImportTexture(model, gltfMaterial.occlusionTexture.index, false, CompressionPreset::Grayscale, textureCache, outTextures, outTextureNames, outPendingBakes))
         {
-            materialInstance->setParameterOverriddenValue("Occlusion", texture.get());
-            materialInstance->setParameterOverriddenValue("OcclusionStrength", static_cast<float>(gltfMaterial.occlusionTexture.strength));
+            setOverride("Occlusion", texture);
+            setOverride("OcclusionStrength", static_cast<float>(gltfMaterial.occlusionTexture.strength));
         }
 
-        if (TRef<Texture2D> texture = getOrImportTexture(model, gltfMaterial.emissiveTexture.index, true, CompressionPreset::Default, textureCache, outTextures, outTextureNames))
-            materialInstance->setParameterOverriddenValue("Emissive", texture.get());
+        if (Texture2D* texture = getOrImportTexture(model, gltfMaterial.emissiveTexture.index, true, CompressionPreset::Default, textureCache, outTextures, outTextureNames, outPendingBakes))
+            setOverride("Emissive", texture);
 
-        BlendMode blendMode = convertAlphaMode(gltfMaterial.alphaMode);
-        materialInstance->setBlendModeOverride(blendMode);
+        if (clearCoat)
+        {
+            setOverride("ClearCoatFactor", static_cast<float>(clearCoat->factor));
+            setOverride("ClearCoatRoughnessFactor", static_cast<float>(clearCoat->roughnessFactor));
+
+            // 两张清漆纹理可能是同一张图的 R 和 G 通道, 不能用只保留 R 的 Grayscale 预设。
+            if (Texture2D* texture = getOrImportTexture(model, clearCoat->textureIndex, false, CompressionPreset::High_Quality, textureCache, outTextures, outTextureNames, outPendingBakes))
+                setOverride("ClearCoat", texture);
+
+            if (Texture2D* texture = getOrImportTexture(model, clearCoat->roughnessTextureIndex, false, CompressionPreset::High_Quality, textureCache, outTextures, outTextureNames, outPendingBakes))
+                setOverride("ClearCoatRoughness", texture);
+
+            if (Texture2D* texture = getOrImportTexture(model, clearCoat->normalTextureIndex, false, CompressionPreset::Normal_Map, textureCache, outTextures, outTextureNames, outPendingBakes))
+            {
+                setOverride("ClearCoatNormal", texture);
+                setOverride("ClearCoatNormalScale", static_cast<float>(clearCoat->normalScale));
+            }
+        }
+
         if (blendMode == BlendMode::Masked)
             materialInstance->setAlphaCutoffOverride(static_cast<float>(gltfMaterial.alphaCutoff));
         materialInstance->setDoubleSidedOverride(gltfMaterial.doubleSided);
@@ -676,41 +1070,107 @@ namespace hyp::ed
         return materialInstance;
     }
 
-    TRef<StaticMesh> GLTFLoader::importStaticMesh(
+    namespace
+    {
+        Mesh::LODDesc buildLODDesc(
+            std::span<const GLTFPrimitiveData> primitives,
+            std::span<const uint32_t> sectionMaterialSlots,
+            bool hasColor,
+            bool isSkinned,
+            bool hasSecondBoneGroup)
+        {
+            Mesh::LODDesc desc;
+            desc.minScreenPercentage = 0.01f;
+            desc.sections.reserve(primitives.size());
+            for (const GLTFPrimitiveData& primitive : primitives)
+                desc.vertexCount += static_cast<uint32_t>(primitive.positions.size());
+
+            auto appendAttribute = [&](VertexAttributeType type, auto getStream)
+            {
+                using Element = typename std::decay_t<decltype(getStream(primitives[0]))>::value_type;
+                desc.vertexAttributes.push_back({ type, sizeof(Element) });
+                for (const GLTFPrimitiveData& primitive : primitives)
+                {
+                    const auto& stream = getStream(primitive);
+                    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(stream.data());
+                    desc.vertexData.insert(desc.vertexData.end(), bytes, bytes + stream.size() * sizeof(Element));
+                }
+            };
+
+            appendAttribute(VertexAttributeType::Position, [](const GLTFPrimitiveData& p) -> const auto& { return p.positions; });
+            appendAttribute(VertexAttributeType::Normal, [](const GLTFPrimitiveData& p) -> const auto& { return p.normals; });
+            appendAttribute(VertexAttributeType::Tangent, [](const GLTFPrimitiveData& p) -> const auto& { return p.tangents; });
+            if (hasColor)
+                appendAttribute(VertexAttributeType::Color, [](const GLTFPrimitiveData& p) -> const auto& { return p.colors; });
+            appendAttribute(VertexAttributeType::TexCoord, [](const GLTFPrimitiveData& p) -> const auto& { return p.texCoord0s; });
+            if (isSkinned)
+            {
+                appendAttribute(VertexAttributeType::Bone, [](const GLTFPrimitiveData& p) -> const auto& { return p.joints; });
+                appendAttribute(VertexAttributeType::Weight, [](const GLTFPrimitiveData& p) -> const auto& { return p.weights; });
+            }
+            if (hasSecondBoneGroup)
+            {
+                appendAttribute(VertexAttributeType::Bone, [](const GLTFPrimitiveData& p) -> const auto& { return p.joints1; });
+                appendAttribute(VertexAttributeType::Weight, [](const GLTFPrimitiveData& p) -> const auto& { return p.weights1; });
+            }
+
+            uint32_t vertexCursor = 0;
+            for (size_t i = 0; i < primitives.size(); ++i)
+            {
+                const GLTFPrimitiveData& primitive = primitives[i];
+
+                Mesh::Section section;
+                section.firstIndex = static_cast<uint32_t>(desc.indices.size());
+                section.indexCount = static_cast<uint32_t>(primitive.indices.size());
+                section.materialIndex = sectionMaterialSlots[i];
+                desc.sections.push_back(section);
+                for (uint32_t index : primitive.indices)
+                    desc.indices.push_back(index + vertexCursor);
+
+                for (const float2& texCoord : primitive.texCoord0s)
+                {
+                    if (std::abs(texCoord.x) > 1.0f || std::abs(texCoord.y) > 1.0f)
+                        desc.vertexPrecision.fullPrecisionUV = true;
+                }
+
+                vertexCursor += static_cast<uint32_t>(primitive.positions.size());
+            }
+
+            return desc;
+        }
+    }
+
+    StaticMesh* GLTFLoader::importStaticMesh(
         const tinygltf::Model& model,
-        const tinygltf::Mesh& gltfMesh,
-        std::span<const TRef<MaterialInstance>> importedMaterials,
+        std::span<const std::pair<size_t, float4x4>> instances,
+        std::span<MaterialInstance* const> importedMaterials,
         bool importMaterials
     )
     {
         std::vector<GLTFPrimitiveData> primitives;
-        primitives.reserve(gltfMesh.primitives.size());
 
-        bool needsUint32Index = false;
         bool anyHasColor = false;
-        uint32_t totalVertexCount = 0;
-        uint32_t totalIndexCount = 0;
 
-        for (const tinygltf::Primitive& gltfPrimitive : gltfMesh.primitives)
+        for (const auto& [meshIndex, world] : instances)
         {
-            std::optional<GLTFPrimitiveData> primitive = readGLTFPrimitive(model, gltfPrimitive, false);
-            if (!primitive)
-                continue;
+            for (const tinygltf::Primitive& gltfPrimitive : model.meshes[meshIndex].primitives)
+            {
+                std::optional<GLTFPrimitiveData> primitive = readGLTFPrimitive(model, gltfPrimitive, false, &world);
+                if (!primitive)
+                    continue;
 
-            needsUint32Index |= primitive->needsUint32Index;
-            if (!primitive->colors.empty())
-                anyHasColor = true;
+                if (!primitive->colors.empty())
+                    anyHasColor = true;
 
-            totalVertexCount += static_cast<uint32_t>(primitive->positions.size());
-            totalIndexCount += static_cast<uint32_t>(primitive->indices.size());
-            primitives.push_back(std::move(*primitive));
+                primitives.push_back(std::move(*primitive));
+            }
         }
 
         if (primitives.empty())
             return nullptr;
 
         // 只要有任意一个 primitive 带 COLOR_0, 整个 LOD 就统一带上 Color 这个属性流——
-        // Mesh::LOD 的顶点属性是整个 LOD 共用一份, 没法按 primitive 各自不同
+        // 源 LOD 的顶点属性是整个 LOD 共用一份, 没法按 primitive 各自不同
         if (anyHasColor)
         {
             for (auto& primitive : primitives)
@@ -720,85 +1180,18 @@ namespace hyp::ed
             }
         }
 
-        std::vector<VertexAttribute> vertexAttributes = {
-            { VertexAttributeType::Position, sizeof(float3) },
-            { VertexAttributeType::Normal, sizeof(float3) },
-            { VertexAttributeType::Tangent, sizeof(float4) },
-        };
-        if (anyHasColor)
-            vertexAttributes.push_back({ VertexAttributeType::Color, sizeof(float4) });
-        vertexAttributes.push_back({ VertexAttributeType::TexCoord, sizeof(float2) });
-
-        size_t vertexStride = sizeof(float3) + sizeof(float3) + sizeof(float4) + sizeof(float2);
-        if (anyHasColor)
-            vertexStride += sizeof(float4);
-
-        std::vector<uint8_t> vertexData(vertexStride * totalVertexCount);
-        float3* positionsOut = reinterpret_cast<float3*>(vertexData.data());
-        float3* normalsOut = reinterpret_cast<float3*>(vertexData.data() + sizeof(float3) * totalVertexCount);
-        float4* tangentsOut = reinterpret_cast<float4*>(vertexData.data() + sizeof(float3) * 2 * totalVertexCount);
-        uint8_t* afterTangents = vertexData.data() + (sizeof(float3) * 2 + sizeof(float4)) * totalVertexCount;
-        float4* colorsOut = anyHasColor ? reinterpret_cast<float4*>(afterTangents) : nullptr;
-        float2* texCoordsOut = reinterpret_cast<float2*>(afterTangents + (anyHasColor ? sizeof(float4) * totalVertexCount : 0));
-
-        IndexType indexType = needsUint32Index ? IndexType::Uint32 : IndexType::Uint16;
-        std::vector<uint8_t> indexData(totalIndexCount * (indexType == IndexType::Uint32 ? sizeof(uint32_t) : sizeof(uint16_t)));
-
-        struct SubmeshInfo
-        {
-            uint32_t vertexOffset;
-            uint32_t vertexCount;
-            uint32_t indexOffset;
-            uint32_t indexCount;
-            int materialIndex;
-        };
-        std::vector<SubmeshInfo> submeshInfos;
-        submeshInfos.reserve(primitives.size());
-
-        uint32_t vertexCursor = 0;
-        uint32_t indexCursor = 0;
-        for (auto& primitive : primitives)
-        {
-            uint32_t vertexCount = static_cast<uint32_t>(primitive.positions.size());
-            uint32_t indexCount = static_cast<uint32_t>(primitive.indices.size());
-
-            std::memcpy(positionsOut + vertexCursor, primitive.positions.data(), vertexCount * sizeof(float3));
-            std::memcpy(normalsOut + vertexCursor, primitive.normals.data(), vertexCount * sizeof(float3));
-            std::memcpy(tangentsOut + vertexCursor, primitive.tangents.data(), vertexCount * sizeof(float4));
-            std::memcpy(texCoordsOut + vertexCursor, primitive.texCoord0s.data(), vertexCount * sizeof(float2));
-            if (anyHasColor)
-                std::memcpy(colorsOut + vertexCursor, primitive.colors.data(), vertexCount * sizeof(float4));
-
-            if (indexType == IndexType::Uint32)
-            {
-                std::memcpy(reinterpret_cast<uint32_t*>(indexData.data()) + indexCursor, primitive.indices.data(), indexCount * sizeof(uint32_t));
-            }
-            else
-            {
-                uint16_t* dst = reinterpret_cast<uint16_t*>(indexData.data()) + indexCursor;
-                for (uint32_t i = 0; i < indexCount; ++i)
-                    dst[i] = static_cast<uint16_t>(primitive.indices[i]);
-            }
-
-            submeshInfos.push_back({ vertexCursor, vertexCount, indexCursor, indexCount, primitive.materialIndex });
-
-            vertexCursor += vertexCount;
-            indexCursor += indexCount;
-        }
-
-        TRef<StaticMesh> mesh = createObject<StaticMesh>(nullptr);
-        uint32_t lodLevel = mesh->addLOD();
-        mesh->setLODData(lodLevel, std::move(vertexData), std::move(vertexAttributes), std::move(indexData), indexType, 0.01f);
-
         // 同一个 glTF materialIndex 在本 Mesh 内复用同一个材质槽位——槽位分组只看 glTF 自己
         // 的材质索引, 不依赖传给 addMaterialSlot() 的指针是否相同(Mesh::addMaterialSlot()
         // 不做基于指针的去重, 见 Mesh.h 的说明), 这样"改一次某个 glTF 材质, 所有引用它的
-        // 子网格一起变"的分组关系才不会被打散。
+        // section 一起变"的分组关系才不会被打散。
+        StaticMesh* mesh = createObject<StaticMesh>(nullptr);
         std::unordered_map<int, uint32_t> materialSlotByGltfIndex;
+        std::vector<uint32_t> sectionMaterialSlots;
+        sectionMaterialSlots.reserve(primitives.size());
 
-        for (const auto& info : submeshInfos)
+        for (const GLTFPrimitiveData& primitive : primitives)
         {
-            auto slotIt = materialSlotByGltfIndex.find(info.materialIndex);
+            auto slotIt = materialSlotByGltfIndex.find(primitive.materialIndex);
             uint32_t materialSlot;
             if (slotIt != materialSlotByGltfIndex.end())
             {
@@ -807,9 +1200,9 @@ namespace hyp::ed
             else
             {
                 Material* material;
-                if (importMaterials && info.materialIndex >= 0 && static_cast<size_t>(info.materialIndex) < importedMaterials.size())
+                if (importMaterials && primitive.materialIndex >= 0 && static_cast<size_t>(primitive.materialIndex) < importedMaterials.size())
                 {
-                    material = importedMaterials[info.materialIndex].get();
+                    material = importedMaterials[primitive.materialIndex];
                 }
                 else if (!importMaterials)
                 {
@@ -819,37 +1212,39 @@ namespace hyp::ed
                 }
                 else
                 {
-                    // primitive 本来就没指定材质索引(或索引越界): 导入材质时兜底到 GLTFMaterial
+                    // primitive 本来就没指定材质索引(或索引越界): 导入材质时兜底到 MT_GLTF_Standard_Opaque
                     // 模板自己的默认参数(纯白 + metallic=1, 跟 glTF 规范定义的默认材质一致)
-                    material = getGltfPbrTemplate();
+                    material = getGltfMaterialTemplate(false, BlendMode::Opaque);
                 }
 
+                if (!material)
+                    return nullptr;
                 materialSlot = mesh->addMaterialSlot(material);
-                materialSlotByGltfIndex.emplace(info.materialIndex, materialSlot);
+                materialSlotByGltfIndex.emplace(primitive.materialIndex, materialSlot);
             }
-
-            mesh->addSubmesh(lodLevel, info.vertexOffset, info.vertexCount, info.indexOffset, info.indexCount, materialSlot);
+            sectionMaterialSlots.push_back(materialSlot);
         }
+
+        Mesh::LODDesc lodDesc = buildLODDesc(primitives, sectionMaterialSlots, anyHasColor, false, false);
+        optimizeMeshLODDesc(lodDesc);
+        mesh->addLOD(std::move(lodDesc));
 
         return mesh;
     }
 
-    TRef<SkeletalMesh> GLTFLoader::importSkeletalMesh(
+    SkeletalMesh* GLTFLoader::importSkeletalMesh(
         const tinygltf::Model& model,
         const tinygltf::Mesh& gltfMesh,
         Skeleton* skeleton,
         std::span<const uint32_t> jointIndexRemap,
-        std::span<const TRef<MaterialInstance>> importedMaterials,
+        std::span<MaterialInstance* const> importedMaterials,
         bool importMaterials
     )
     {
         std::vector<GLTFPrimitiveData> primitives;
         primitives.reserve(gltfMesh.primitives.size());
 
-        bool needsUint32Index = false;
         bool anyHasColor = false;
-        uint32_t totalVertexCount = 0;
-        uint32_t totalIndexCount = 0;
 
         for (const tinygltf::Primitive& gltfPrimitive : gltfMesh.primitives)
         {
@@ -867,29 +1262,52 @@ namespace hyp::ed
 
             // JOINTS_0 里的索引是 skin.joints 数组下标, 要 remap 成 Skeleton 里的骨骼下标(见
             // importSkeleton() 的说明)
-            for (uint4& joint : primitive->joints)
+            auto remapJoints = [&jointIndexRemap](std::vector<uint4>& joints)
             {
-                for (int c = 0; c < 4; ++c)
+                for (uint4& joint : joints)
                 {
-                    uint32_t original = joint[c];
-                    joint[c] = original < jointIndexRemap.size() ? jointIndexRemap[original] : 0;
+                    for (int c = 0; c < 4; ++c)
+                    {
+                        uint32_t original = joint[c];
+                        joint[c] = original < jointIndexRemap.size() ? jointIndexRemap[original] : 0;
+                    }
                 }
-            }
+            };
+            remapJoints(primitive->joints);
+            remapJoints(primitive->joints1);
 
-            needsUint32Index |= primitive->needsUint32Index;
             if (!primitive->colors.empty())
                 anyHasColor = true;
 
-            totalVertexCount += static_cast<uint32_t>(vertexCount);
-            totalIndexCount += static_cast<uint32_t>(primitive->indices.size());
             primitives.push_back(std::move(*primitive));
         }
 
         if (primitives.empty())
             return nullptr;
 
+        // 顶点属性是整个 LOD 共用一份, 只有真的存在非零的第二组权重时才追加这一对属性
+        bool needsSecondBoneGroup = false;
+        for (const GLTFPrimitiveData& primitive : primitives)
+        {
+            for (const float4& weight : primitive.weights1)
+                needsSecondBoneGroup |= weight.x + weight.y + weight.z + weight.w > 0.0f;
+        }
+        for (GLTFPrimitiveData& primitive : primitives)
+        {
+            if (!needsSecondBoneGroup)
+            {
+                primitive.joints1.clear();
+                primitive.weights1.clear();
+            }
+            else if (primitive.joints1.empty())
+            {
+                primitive.joints1.assign(primitive.positions.size(), uint4(0, 0, 0, 0));
+                primitive.weights1.assign(primitive.positions.size(), float4(0, 0, 0, 0));
+            }
+        }
+
         // 只要有任意一个 primitive 带 COLOR_0, 整个 LOD 就统一带上 Color 这个属性流——
-        // Mesh::LOD 的顶点属性是整个 LOD 共用一份, 没法按 primitive 各自不同
+        // 源 LOD 的顶点属性是整个 LOD 共用一份, 没法按 primitive 各自不同
         if (anyHasColor)
         {
             for (auto& primitive : primitives)
@@ -899,92 +1317,17 @@ namespace hyp::ed
             }
         }
 
-        std::vector<VertexAttribute> vertexAttributes = {
-            { VertexAttributeType::Position, sizeof(float3) },
-            { VertexAttributeType::Normal, sizeof(float3) },
-            { VertexAttributeType::Tangent, sizeof(float4) },
-        };
-        if (anyHasColor)
-            vertexAttributes.push_back({ VertexAttributeType::Color, sizeof(float4) });
-        vertexAttributes.push_back({ VertexAttributeType::TexCoord, sizeof(float2) });
-        vertexAttributes.push_back({ VertexAttributeType::Bone, sizeof(uint4) });
-        vertexAttributes.push_back({ VertexAttributeType::Weight, sizeof(float4) });
-
-        size_t vertexStride = sizeof(float3) + sizeof(float3) + sizeof(float4) + sizeof(float2) + sizeof(uint4) + sizeof(float4);
-        if (anyHasColor)
-            vertexStride += sizeof(float4);
-
-        std::vector<uint8_t> vertexData(vertexStride * totalVertexCount);
-        float3* positionsOut = reinterpret_cast<float3*>(vertexData.data());
-        float3* normalsOut = reinterpret_cast<float3*>(vertexData.data() + sizeof(float3) * totalVertexCount);
-        float4* tangentsOut = reinterpret_cast<float4*>(vertexData.data() + sizeof(float3) * 2 * totalVertexCount);
-        uint8_t* afterTangents = vertexData.data() + (sizeof(float3) * 2 + sizeof(float4)) * totalVertexCount;
-        float4* colorsOut = anyHasColor ? reinterpret_cast<float4*>(afterTangents) : nullptr;
-        uint8_t* afterColors = afterTangents + (anyHasColor ? sizeof(float4) * totalVertexCount : 0);
-        float2* texCoordsOut = reinterpret_cast<float2*>(afterColors);
-        uint8_t* afterTexCoords = afterColors + sizeof(float2) * totalVertexCount;
-        uint4* jointsOut = reinterpret_cast<uint4*>(afterTexCoords);
-        float4* weightsOut = reinterpret_cast<float4*>(afterTexCoords + sizeof(uint4) * totalVertexCount);
-
-        IndexType indexType = needsUint32Index ? IndexType::Uint32 : IndexType::Uint16;
-        std::vector<uint8_t> indexData(totalIndexCount * (indexType == IndexType::Uint32 ? sizeof(uint32_t) : sizeof(uint16_t)));
-
-        struct SubmeshInfo
-        {
-            uint32_t vertexOffset;
-            uint32_t vertexCount;
-            uint32_t indexOffset;
-            uint32_t indexCount;
-            int materialIndex;
-        };
-        std::vector<SubmeshInfo> submeshInfos;
-        submeshInfos.reserve(primitives.size());
-
-        uint32_t vertexCursor = 0;
-        uint32_t indexCursor = 0;
-        for (auto& primitive : primitives)
-        {
-            uint32_t vertexCount = static_cast<uint32_t>(primitive.positions.size());
-            uint32_t indexCount = static_cast<uint32_t>(primitive.indices.size());
-
-            std::memcpy(positionsOut + vertexCursor, primitive.positions.data(), vertexCount * sizeof(float3));
-            std::memcpy(normalsOut + vertexCursor, primitive.normals.data(), vertexCount * sizeof(float3));
-            std::memcpy(tangentsOut + vertexCursor, primitive.tangents.data(), vertexCount * sizeof(float4));
-            std::memcpy(texCoordsOut + vertexCursor, primitive.texCoord0s.data(), vertexCount * sizeof(float2));
-            if (anyHasColor)
-                std::memcpy(colorsOut + vertexCursor, primitive.colors.data(), vertexCount * sizeof(float4));
-            std::memcpy(jointsOut + vertexCursor, primitive.joints.data(), vertexCount * sizeof(uint4));
-            std::memcpy(weightsOut + vertexCursor, primitive.weights.data(), vertexCount * sizeof(float4));
-
-            if (indexType == IndexType::Uint32)
-            {
-                std::memcpy(reinterpret_cast<uint32_t*>(indexData.data()) + indexCursor, primitive.indices.data(), indexCount * sizeof(uint32_t));
-            }
-            else
-            {
-                uint16_t* dst = reinterpret_cast<uint16_t*>(indexData.data()) + indexCursor;
-                for (uint32_t i = 0; i < indexCount; ++i)
-                    dst[i] = static_cast<uint16_t>(primitive.indices[i]);
-            }
-
-            submeshInfos.push_back({ vertexCursor, vertexCount, indexCursor, indexCount, primitive.materialIndex });
-
-            vertexCursor += vertexCount;
-            indexCursor += indexCount;
-        }
-
-        TRef<SkeletalMesh> mesh = createObject<SkeletalMesh>(nullptr);
-        mesh->setSkeleton(skeleton);
-        uint32_t lodLevel = mesh->addLOD();
-        mesh->setLODData(lodLevel, std::move(vertexData), std::move(vertexAttributes), std::move(indexData), indexType, 0.01f);
-
         // 材质槽位分组逻辑跟 importStaticMesh() 完全一样(见那边的注释), Mesh::addMaterialSlot()/
-        // addSubmesh() 是 SkeletalMesh 从 Mesh 继承来的同一套接口
+        // addLOD() 是 SkeletalMesh 从 Mesh 继承来的同一套接口
+        SkeletalMesh* mesh = createObject<SkeletalMesh>(nullptr);
+        mesh->setSkeleton(skeleton);
         std::unordered_map<int, uint32_t> materialSlotByGltfIndex;
+        std::vector<uint32_t> sectionMaterialSlots;
+        sectionMaterialSlots.reserve(primitives.size());
 
-        for (const auto& info : submeshInfos)
+        for (const GLTFPrimitiveData& primitive : primitives)
         {
-            auto slotIt = materialSlotByGltfIndex.find(info.materialIndex);
+            auto slotIt = materialSlotByGltfIndex.find(primitive.materialIndex);
             uint32_t materialSlot;
             if (slotIt != materialSlotByGltfIndex.end())
             {
@@ -993,9 +1336,9 @@ namespace hyp::ed
             else
             {
                 Material* material;
-                if (importMaterials && info.materialIndex >= 0 && static_cast<size_t>(info.materialIndex) < importedMaterials.size())
+                if (importMaterials && primitive.materialIndex >= 0 && static_cast<size_t>(primitive.materialIndex) < importedMaterials.size())
                 {
-                    material = importedMaterials[info.materialIndex].get();
+                    material = importedMaterials[primitive.materialIndex];
                 }
                 else if (!importMaterials)
                 {
@@ -1003,15 +1346,20 @@ namespace hyp::ed
                 }
                 else
                 {
-                    material = getGltfPbrTemplate();
+                    material = getGltfMaterialTemplate(false, BlendMode::Opaque);
                 }
 
+                if (!material)
+                    return nullptr;
                 materialSlot = mesh->addMaterialSlot(material);
-                materialSlotByGltfIndex.emplace(info.materialIndex, materialSlot);
+                materialSlotByGltfIndex.emplace(primitive.materialIndex, materialSlot);
             }
-
-            mesh->addSubmesh(lodLevel, info.vertexOffset, info.vertexCount, info.indexOffset, info.indexCount, materialSlot);
+            sectionMaterialSlots.push_back(materialSlot);
         }
+
+        Mesh::LODDesc lodDesc = buildLODDesc(primitives, sectionMaterialSlots, anyHasColor, true, needsSecondBoneGroup);
+        optimizeMeshLODDesc(lodDesc);
+        mesh->addLOD(std::move(lodDesc));
 
         return mesh;
     }
@@ -1060,7 +1408,7 @@ namespace hyp::ed
         }
     }
 
-    TRef<Skeleton> GLTFLoader::importSkeleton(
+    Skeleton* GLTFLoader::importSkeleton(
         const tinygltf::Model& model,
         const tinygltf::Skin& gltfSkin,
         std::vector<uint32_t>& outJointIndexRemap,
@@ -1098,7 +1446,7 @@ namespace hyp::ed
                 rootJointNodes.push_back(jointNodeIndex);
         }
 
-        TRef<Skeleton> skeleton = createObject<Skeleton>(nullptr);
+        Skeleton* skeleton = createObject<Skeleton>(nullptr);
 
         std::vector<std::pair<int, int32_t>> pending; // (joint 的 node 下标, 父骨骼在 Skeleton 里的新下标)
         pending.reserve(gltfSkin.joints.size());
@@ -1160,14 +1508,14 @@ namespace hyp::ed
         return skeleton;
     }
 
-    TRef<AnimationClip> GLTFLoader::importAnimation(
+    AnimationClip* GLTFLoader::importAnimation(
         const tinygltf::Model& model,
         const tinygltf::Animation& gltfAnimation,
         const std::unordered_map<int, HString>& boneNameByNode,
         const std::unordered_map<HString, float4x4>& rootAncestorMatrices
     )
     {
-        TRef<AnimationClip> clip = createObject<AnimationClip>(nullptr);
+        AnimationClip* clip = createObject<AnimationClip>(nullptr);
         // glTF 动画规范里没有循环标志这个概念, 引擎侧 Animation::mLooping 默认是 false——
         // 但美术导出的角色动画(walk/idle 之类)绝大多数场景下都是想循环播放的, 导入时直接
         // 打开, 需要单次播放的动画(比如攻击)按需在编辑器里手动关掉
@@ -1304,13 +1652,15 @@ namespace hyp::ed
         return clip;
     }
 
-    std::optional<GLTFLoadResult> GLTFLoader::load(
+    std::optional<GLTFLoadResult> GLTFLoader::loadMesh(
         const std::filesystem::path& path,
         bool importMaterials,
         bool importSkinning,
-        bool importAnimations
+        bool importAnimations,
+        bool combineMeshes
     )
     {
+        NoGCGuard guard(GarbageCollector::get());
         tinygltf::TinyGLTF loader;
         tinygltf::Model model;
         std::string error;
@@ -1319,23 +1669,26 @@ namespace hyp::ed
         std::string extension = path.extension().string();
         std::transform(extension.begin(), extension.end(), extension.begin(),
             [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const std::u8string utf8Path = path.u8string();
+        const std::string filename(utf8Path.begin(), utf8Path.end());
 
         bool ok = (extension == ".glb")
-            ? loader.LoadBinaryFromFile(&model, &error, &warning, path.string())
-            : loader.LoadASCIIFromFile(&model, &error, &warning, path.string());
+            ? loader.LoadBinaryFromFile(&model, &error, &warning, filename)
+            : loader.LoadASCIIFromFile(&model, &error, &warning, filename);
 
         if (!warning.empty())
-            LOG_WARN("[GLTFLoader] {}: {}", path.string(), warning);
+            LOG_WARN("[GLTFLoader] {}: {}", filename, warning);
 
         if (!ok)
         {
-            LOG_ERROR("[GLTFLoader] Failed to load {}: {}", path.string(), error);
+            LOG_ERROR("[GLTFLoader] Failed to load {}: {}", filename, error);
             return std::nullopt;
         }
 
         GLTFLoadResult result;
 
-        std::unordered_map<uint64_t, TRef<Texture2D>> textureCache;
+        std::unordered_map<uint64_t, Texture2D*> textureCache;
+        std::vector<std::function<void()>> pendingTextureBakes;
 
         // importMaterials=false 时 result.materials/materialNames 保持为空——不产出任何独立
         // 材质资产, 每个 Mesh 内部各自按需建内嵌占位材质(见 importStaticMesh() 和类注释)。
@@ -1346,28 +1699,26 @@ namespace hyp::ed
             for (size_t i = 0; i < model.materials.size(); ++i)
             {
                 const tinygltf::Material& gltfMaterial = model.materials[i];
-                result.materials.push_back(importMaterial(model, gltfMaterial, textureCache, result.textures, result.textureNames));
+                MaterialInstance* material = importMaterial(model, gltfMaterial, textureCache, result.textures, result.textureNames, pendingTextureBakes);
+                if (!material)
+                    return std::nullopt;
+                result.materials.push_back(material);
                 result.materialNames.push_back(!gltfMaterial.name.empty() ? gltfMaterial.name : "Material" + std::to_string(i));
             }
         }
 
-        // glTF 的 skin 挂在 Node 上, 不挂在 Mesh 上——同一个 Mesh 理论上可能被多个 Node 引用,
-        // 这里只取第一个带 skin 的引用作为"这个 Mesh 是不是骨架网格"的判定依据。importSkinning
-        // 为 false 时这张表留空, 下面的循环就会让每个 mesh 都退化成普通 StaticMesh 导入,
-        // 不需要另外改 importStaticMesh()/importSkeletalMesh() 的分派逻辑。
-        std::unordered_map<size_t, int> skinIndexByMesh;
-        if (importSkinning)
+        if (!pendingTextureBakes.empty())
         {
-            for (const tinygltf::Node& node : model.nodes)
-            {
-                if (node.mesh < 0 || node.skin < 0)
-                    continue;
-                skinIndexByMesh.try_emplace(static_cast<size_t>(node.mesh), node.skin);
-            }
+            const auto bakeStart = std::chrono::steady_clock::now();
+            std::for_each(std::execution::par, pendingTextureBakes.begin(), pendingTextureBakes.end(), [](auto& bake) { bake(); });
+            LOG_INFO(
+                "[GLTFLoader] baked {} textures in {:.1f}s",
+                pendingTextureBakes.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - bakeStart).count()
+            );
         }
 
-        // 同一个 skin 只导入一次 Skeleton, 引用它的所有 SkeletalMesh 共享同一份 TRef
-        std::unordered_map<int, TRef<Skeleton>> skeletonBySkinIndex;
+        // Skeletons are shared by instances referencing the same skin.
+        std::unordered_map<int, Skeleton*> skeletonBySkinIndex;
         std::unordered_map<int, std::vector<uint32_t>> jointRemapBySkinIndex;
 
         // glTF node 下标 -> 已导入骨骼的名字, 给下面的动画导入用(动画 channel 按 node 下标
@@ -1385,20 +1736,21 @@ namespace hyp::ed
         result.skeletons.reserve(model.skins.size());
         result.skeletonNames.reserve(model.skins.size());
 
-        for (size_t i = 0; i < model.meshes.size(); ++i)
+        std::vector<std::pair<size_t, float4x4>> staticInstances;
+        for (const MeshInstance& instance : collectMeshInstances(model))
         {
+            const size_t i = instance.meshIndex;
             const tinygltf::Mesh& gltfMesh = model.meshes[i];
 
-            auto skinIt = skinIndexByMesh.find(i);
-            if (skinIt != skinIndexByMesh.end())
+            if (importSkinning && instance.skinIndex >= 0 && static_cast<size_t>(instance.skinIndex) < model.skins.size())
             {
-                int skinIndex = skinIt->second;
+                int skinIndex = instance.skinIndex;
                 auto skeletonIt = skeletonBySkinIndex.find(skinIndex);
                 if (skeletonIt == skeletonBySkinIndex.end())
                 {
                     const tinygltf::Skin& gltfSkin = model.skins[skinIndex];
                     std::vector<uint32_t> jointRemap;
-                    TRef<Skeleton> skeleton = importSkeleton(model, gltfSkin, jointRemap, rootAncestorMatrices);
+                    Skeleton* skeleton = importSkeleton(model, gltfSkin, jointRemap, rootAncestorMatrices);
                     if (skeleton)
                     {
                         result.skeletons.push_back(skeleton);
@@ -1412,9 +1764,9 @@ namespace hyp::ed
 
                 // skeletonIt->second 为空说明这个 skin.joints 是空的(见 importSkeleton()),
                 // 这种损坏数据退化成按普通静态网格导入, 不直接丢弃整个 mesh
-                if (TRef<Skeleton> skeleton = skeletonIt->second)
+                if (Skeleton* skeleton = skeletonIt->second)
                 {
-                    if (TRef<SkeletalMesh> mesh = importSkeletalMesh(model, gltfMesh, skeleton.get(), jointRemapBySkinIndex[skinIndex], result.materials, importMaterials))
+                    if (SkeletalMesh* mesh = importSkeletalMesh(model, gltfMesh, skeleton, jointRemapBySkinIndex[skinIndex], result.materials, importMaterials))
                     {
                         result.skeletalMeshes.push_back(std::move(mesh));
                         result.skeletalMeshNames.push_back(!gltfMesh.name.empty() ? gltfMesh.name : "SkeletalMesh" + std::to_string(i));
@@ -1423,10 +1775,24 @@ namespace hyp::ed
                 }
             }
 
-            if (TRef<StaticMesh> mesh = importStaticMesh(model, gltfMesh, result.materials, importMaterials))
+            staticInstances.emplace_back(i, instance.world);
+            if (!combineMeshes)
+            {
+                if (StaticMesh* mesh = importStaticMesh(model, staticInstances, result.materials, importMaterials))
+                {
+                    result.meshes.push_back(std::move(mesh));
+                    result.meshNames.push_back(!instance.nodeName.empty() ? instance.nodeName : (!gltfMesh.name.empty() ? gltfMesh.name : "Mesh" + std::to_string(i)));
+                }
+                staticInstances.clear();
+            }
+        }
+        if (combineMeshes && !staticInstances.empty())
+        {
+            if (StaticMesh* mesh = importStaticMesh(model, staticInstances, result.materials, importMaterials))
             {
                 result.meshes.push_back(std::move(mesh));
-                result.meshNames.push_back(!gltfMesh.name.empty() ? gltfMesh.name : "Mesh" + std::to_string(i));
+                const std::string name = path.stem().string();
+                result.meshNames.push_back(name.empty() ? "Mesh" : name);
             }
         }
 
@@ -1437,7 +1803,7 @@ namespace hyp::ed
             for (size_t i = 0; i < model.animations.size(); ++i)
             {
                 const tinygltf::Animation& gltfAnimation = model.animations[i];
-                if (TRef<AnimationClip> clip = importAnimation(model, gltfAnimation, boneNameByNodeIndex, rootAncestorMatrices))
+                if (AnimationClip* clip = importAnimation(model, gltfAnimation, boneNameByNodeIndex, rootAncestorMatrices))
                 {
                     result.animations.push_back(std::move(clip));
                     result.animationNames.push_back(!gltfAnimation.name.empty() ? gltfAnimation.name : "Animation" + std::to_string(i));
@@ -1445,6 +1811,17 @@ namespace hyp::ed
             }
         }
 
+        auto keepRoots = [&](const auto& objects)
+        {
+            for (Object* object : objects)
+                result.roots.push_back(std::make_shared<GCScopeRoot>(GarbageCollector::get(), object));
+        };
+        keepRoots(result.meshes);
+        keepRoots(result.skeletalMeshes);
+        keepRoots(result.skeletons);
+        keepRoots(result.textures);
+        keepRoots(result.materials);
+        keepRoots(result.animations);
         return result;
     }
 }

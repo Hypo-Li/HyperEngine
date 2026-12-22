@@ -1,9 +1,10 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Collider.h"
 
 namespace hyp
 {
-    class BoxCollider : public Collider
+    class HYP_API BoxCollider : public Collider
     {
         REFLECT_CLASS(BoxCollider)
     public:
@@ -29,5 +30,5 @@ namespace hyp
         float3 mHalfExtent = float3(0.5f);
     };
 
-    template <> Type* Reflection::createType<BoxCollider>();
+    template <> HYP_API Type* Reflection::createType<BoxCollider>();
 }

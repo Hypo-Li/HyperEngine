@@ -24,9 +24,9 @@ namespace hyp::wgpu
         case rhi::TextureFormat::RGBA8_SRGB:         return WGPUTextureFormat_RGBA8UnormSrgb;
         case rhi::TextureFormat::BGRA8_UNORM:        return WGPUTextureFormat_BGRA8Unorm;
         case rhi::TextureFormat::BGRA8_SRGB:         return WGPUTextureFormat_BGRA8UnormSrgb;
-        case rhi::TextureFormat::A2BGR10_UNORM_PACK32: return WGPUTextureFormat_RGB10A2Unorm;
-        case rhi::TextureFormat::B10G11R11_UFLOAT_PACK32: return WGPUTextureFormat_RG11B10Ufloat;
-        case rhi::TextureFormat::E5B9G9R9_UFLOAT_PACK32: return WGPUTextureFormat_RGB9E5Ufloat;
+        case rhi::TextureFormat::RGB10A2_UNORM: return WGPUTextureFormat_RGB10A2Unorm;
+        case rhi::TextureFormat::RG11B10_UFLOAT: return WGPUTextureFormat_RG11B10Ufloat;
+        case rhi::TextureFormat::RGB9E5_UFLOAT: return WGPUTextureFormat_RGB9E5Ufloat;
         case rhi::TextureFormat::R16_UNORM:          return WGPUTextureFormat_R16Unorm;
         case rhi::TextureFormat::R16_UINT:           return WGPUTextureFormat_R16Uint;
         case rhi::TextureFormat::R16_SINT:           return WGPUTextureFormat_R16Sint;

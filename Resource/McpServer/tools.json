@@ -1,0 +1,61 @@
+[
+  {
+    "name": "execute_python",
+    "description": "Execute Python on the editor main thread. The context persists. Changes have no undo and may survive errors.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "source": { "type": "string" } },
+      "required": ["source"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "reset_python",
+    "description": "Reset the shared Python execution context; scene changes and imported module state remain.",
+    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+  },
+  {
+    "name": "editor_status",
+    "description": "Get editor and scene status.",
+    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+  },
+  {
+    "name": "get_asset_thumbnail",
+    "description": "Get the editor thumbnail of an asset as an image. The path is a virtual asset path such as Project/Materials/Example. Unsaved mesh and material assets cannot generate thumbnails.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "path": { "type": "string" } },
+      "required": ["path"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "capture_scene",
+    "description": "Render the current scene from an independent camera and return a PNG with camera and exposure metadata. Prefer structured APIs for precise entity names, transforms, bounds and asset types. Use images when assessing appearance, materials, occlusion or composition. Start with a lower resolution suitable for an overview, and increase resolution or change viewpoint when details are insufficient. position and target are world-space [x,y,z]. up defaults to [0,0,1] and must not be parallel to the viewing direction. horizontal_fov is in degrees, defaults to 90 and must be between 1 and 179 exclusive. width and height default to 1024 and 576, each must be between 16 and 2048. near_plane defaults to 0.01 and must be positive; far_plane defaults to 0 (infinite), otherwise it must exceed near_plane. Manual exposure uses a unit base exposure (aperture 1, shutter 1 s, ISO 100). exposure_compensation is in EV, defaults to 0, range -20 to 20; increase it to brighten the image. Rendering takes 32 frames; only one capture can run at a time.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+        "target": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+        "up": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+        "horizontal_fov": { "type": "number" },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "near_plane": { "type": "number" },
+        "far_plane": { "type": "number" },
+        "exposure_compensation": { "type": "number" }
+      },
+      "required": ["position", "target"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "python_api",
+    "description": "Read the HyperEngine Python API reference. Optionally select a section by topic: Module, Object, Scene, Entity, Transform, Component and assets, Assets, Values and enumerations, Example, or Editor.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "topic": { "type": "string" } },
+      "additionalProperties": false
+    }
+  }
+]

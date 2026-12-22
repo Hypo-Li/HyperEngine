@@ -1,9 +1,10 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../Special.h"
 
 namespace hyp
 {
-    class StdVariant : public Special
+    class HYP_TYPE_API StdVariant : public Special
     {
     public:
         virtual std::vector<Type*> getTypes() const = 0;
@@ -11,6 +12,13 @@ namespace hyp
         virtual void* getValuePtr(void* instance) const = 0;
         virtual const void* getValuePtr(const void* instance) const = 0;
         virtual void setValue(void* instance, size_t typeIndex, const void* value) const = 0;
+        virtual bool hasObjectReferences() const override
+        {
+            for (Type* type : getTypes())
+                if (type->getKind() == Type::Kind::Class || type->hasObjectReferences())
+                    return true;
+            return false;
+        }
 
     protected:
         StdVariant(HString name, size_t size) : Special(name, size, Case::StdVariant) {}
@@ -19,7 +27,7 @@ namespace hyp
     template <typename T> requires is_instance_of_v<T, std::variant>
     class TStdVariant : public StdVariant
     {
-        friend class Reflection;
+        friend struct TSpecialReflector<T>;
         template <std::size_t... Is>
         static std::vector<Type*> getTypesImpl(std::index_sequence<Is...>)
         {
@@ -37,6 +45,25 @@ namespace hyp
 
             if constexpr (I + 1 < std::variant_size_v<T>)
                 setValueImpl<I + 1>(variant, typeIndex, value);
+        }
+
+        template <std::size_t I>
+        static bool compareAlternative(const T& variant1, const T& variant2)
+        {
+            if (variant1.index() == I)
+            {
+                using Alternative = std::variant_alternative_t<I, T>;
+                const Alternative& value1 = *std::get_if<I>(&variant1);
+                const Alternative& value2 = *std::get_if<I>(&variant2);
+                if constexpr (Comparable<Alternative, Alternative> && !IsSpecialType<Alternative>)
+                    return value1 == value2;
+                else
+                    return Reflection::getType<Alternative>()->compare(&value1, &value2);
+            }
+
+            if constexpr (I + 1 < std::variant_size_v<T>)
+                return compareAlternative<I + 1>(variant1, variant2);
+            return false;
         }
 
         template <std::size_t I>
@@ -66,10 +93,13 @@ namespace hyp
 
         virtual bool compare(const void* instance1, const void* instance2) const override
         {
-            //uint32_t instance1TypeIndex = getTypeIndex(instance1);
-            //if (instance1TypeIndex == getTypeIndex(instance2) && getTypes().at(instance1TypeIndex)->compare(getValuePtr(instance1), getValuePtr(instance2)))
-            //    return true;
-            return false;
+            const T& variant1 = *static_cast<const T*>(instance1);
+            const T& variant2 = *static_cast<const T*>(instance2);
+            if (variant1.index() != variant2.index())
+                return false;
+            if (variant1.valueless_by_exception())
+                return true;
+            return compareAlternative<0>(variant1, variant2);
         }
 
         virtual std::vector<Type*> getTypes() const override
@@ -120,5 +150,11 @@ namespace hyp
         }
 
         TStdVariant() : StdVariant(getName(), sizeof(T)) {}
+    };
+
+    template <typename T> requires is_instance_of_v<T, std::variant>
+    struct TSpecialReflector<T>
+    {
+        static Type* create() { return new TStdVariant<T>; }
     };
 }

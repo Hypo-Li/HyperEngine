@@ -35,14 +35,14 @@ namespace hyp
     template <> Type* Reflection::createType<ConvexHullShapeDesc>()
     {
         auto s = new TStructure<ConvexHullShapeDesc>("ConvexHullShapeDesc");
-        s->addProperty("Hull", &ConvexHullShapeDesc::hull);
+        s->addProperty("Hull", &ConvexHullShapeDesc::hull)->addAttribute(attr::AssetPicker{});
         return s;
     }
 
     template <> Type* Reflection::createType<MeshShapeDesc>()
     {
         auto s = new TStructure<MeshShapeDesc>("MeshShapeDesc");
-        s->addProperty("Mesh", &MeshShapeDesc::mesh);
+        s->addProperty("Mesh", &MeshShapeDesc::mesh)->addAttribute(attr::AssetPicker{});
         s->addProperty("LOD Level", &MeshShapeDesc::lodLevel);
         return s;
     }

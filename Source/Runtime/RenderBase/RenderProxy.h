@@ -1,5 +1,6 @@
 #pragma once
-#include "ProxyHandle.h"
+#include <Core/Common/Api.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 namespace hyp
 {
@@ -11,11 +12,11 @@ namespace hyp
 
     class RenderBackend;
     class ProxyPool;
-    class RenderProxy
+    class HYP_TYPE_API RenderProxy
     {
         friend class ProxyPool;
     public:
-        RenderProxy();
+        HYP_API RenderProxy();
 
         virtual ~RenderProxy() noexcept = default;
 
@@ -32,6 +33,6 @@ namespace hyp
             RenderBackend* renderBackend;
             uint32_t index;
         };
-        static thread_local std::vector<ConstructionContext> sContextStack;
+        HYP_LOCAL static thread_local std::vector<ConstructionContext> sContextStack;
     };
 }

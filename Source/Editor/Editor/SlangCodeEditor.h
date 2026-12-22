@@ -66,6 +66,7 @@ namespace hyp::ed
         void applySymbolAnalysisResult(lang::SymbolAnalysisResult result);
         void populateSuggestions(TextEditor::AutoCompleteState& state);
         void showHoverPopup(TextEditor::PopupData& data);
+        bool canShowHoverPopup(TextEditor::PopupData& data);
 
         std::string mPreamble;
         int mPreambleLineCount = 0;
@@ -92,8 +93,16 @@ namespace hyp::ed
         // buildSourceEdits() in the .cpp for why replay order matters.
         std::string mPreviousSource;
 
+        // Hover duration / mouse-stationary tracking, mirroring ImGui's BeginItemTooltip()
+        // semantics (style.HoverDelayShort + style.HoverStationaryDelay).
         TextEditor::DocPos mHoveredDocPos;
         std::chrono::steady_clock::time_point mHoverStartTime = std::chrono::steady_clock::now();
-        static constexpr int kHoverDelayMs = 400;
+        float mHoverStationaryTime = 0.0f;
+
+        // Resolved by canShowHoverPopup() and consumed by showHoverPopup() in the same frame, so
+        // the symbol lookup only runs once per hovered frame instead of once per callback.
+        std::optional<lang::SymbolHover> mHoverInfo;
+        std::optional<lang::FunctionSignature> mHoverSignature;
+        std::optional<lang::FunctionSignature> mHoverBuiltinSignature;
     };
 }

@@ -1,10 +1,11 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Archive.h"
 #include "SerializeContext.h"
 
 namespace hyp
 {
-    class Serializer
+    class HYP_API Serializer
     {
     public:
         Serializer(Archive& archive, SerializeContext& context);
@@ -14,7 +15,7 @@ namespace hyp
     private:
         void serializeType(Type* type, void* instance, size_t count = 1);
 
-        // Cook_Only/Editor_Only 这两个 flag(见 Property.h)决定某个属性这次写入要不要包含进去,
+        // Cook_Only/Edit_Only 这两个 flag(见 Property.h)决定某个属性这次写入要不要包含进去,
         // 只在保存时用得到, 加载端不需要对应逻辑(见 Archive::isCooking() 的注释)
         bool shouldSerializeProperty(const Property* property) const;
 
@@ -126,7 +127,7 @@ namespace hyp
 
         void serializeBulkData(HypBulkData* hypBulkData, void* instance, size_t count);
 
-        void serializeHypSoftRef(HypSoftRef* hypSoftRef, void* instance, size_t count);
+        void serializeHypObjSoftRef(HypObjSoftRef* hypObjSoftRef, void* instance, size_t count);
 
     private:
         Archive& mArchive;

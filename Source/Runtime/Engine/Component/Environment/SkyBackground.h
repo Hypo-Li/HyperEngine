@@ -1,12 +1,13 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../../Framework/Component.h"
 #include "../../Material/Material.h"
 
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 namespace hyp
 {
-    class SkyBackground : public Component
+    class HYP_API SkyBackground : public Component
     {
         REFLECT_CLASS(SkyBackground)
     public:
@@ -35,11 +36,11 @@ namespace hyp
         }
 
     private:
-        TRef<Material> mMaterial;
+        Material* mMaterial = nullptr;
         float mIntensity = 1.0f;
 
         SkyBackgroundProxyHandle mProxyHandle;
     };
 
-    template <> Type* Reflection::createType<SkyBackground>();
+    template <> HYP_API Type* Reflection::createType<SkyBackground>();
 }

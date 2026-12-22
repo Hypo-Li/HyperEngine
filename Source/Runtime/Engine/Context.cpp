@@ -16,6 +16,7 @@ namespace hyp
     Context::~Context()
     {
         mPhysicsSystem = nullptr;
+        mVideoSystem = nullptr;
         mRenderTagRegistry = nullptr;
         mAssetManager = nullptr;
         mRendererContext = nullptr;

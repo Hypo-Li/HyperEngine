@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Device.h"
 
 #include <RHI/Texture.h>
@@ -6,7 +7,7 @@
 namespace hyp::vk
 {
     class Texture;
-    class TextureView : public rhi::TextureView
+    class HYP_API TextureView : public rhi::TextureView
     {
     public:
         TextureView(Texture& texture, const rhi::TextureViewDesc& desc);
@@ -26,7 +27,7 @@ namespace hyp::vk
         VkImageView mImageView = VK_NULL_HANDLE;
     };
 
-    class Texture : public rhi::Texture
+    class HYP_API Texture : public rhi::Texture
     {
     public:
         Texture(const Device& device, const rhi::TextureDesc& desc, rhi::MemoryType memoryType);
@@ -48,7 +49,7 @@ namespace hyp::vk
         void setDebugName(HString name) override;
 
     protected:
-        TRef<rhi::TextureView> createViewImpl(const rhi::TextureViewDesc& desc) override;
+        TRefCountPtr<rhi::TextureView> createViewImpl(const rhi::TextureViewDesc& desc) override;
 
     private:
         VkImage mImage = VK_NULL_HANDLE;

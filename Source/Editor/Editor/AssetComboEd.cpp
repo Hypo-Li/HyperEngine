@@ -1,5 +1,5 @@
 #include "AssetComboEd.h"
-#include "AssetBrowser.h"
+#include "MainEditor/AssetBrowser.h"
 #include "ThumbnailProvider.h"
 
 #include <Core/Asset/Asset.h>
@@ -82,8 +82,16 @@ namespace hyp::ed
 
         bool hasValue = value.isValid();
         ImGui::BeginDisabled(!hasValue);
-        if (TextOnlyButton(ICON_MS_TAB_SEARCH))
+        // 按住 Alt 时"定位"按钮变成"编辑", 跟 UE 一致
+        if (ImGui::GetIO().KeyAlt)
+        {
+            if (TextOnlyButton(ICON_MS_EDIT_SQUARE))
+                assetBrowser.openAssetEditor(value);
+        }
+        else if (TextOnlyButton(ICON_MS_TAB_SEARCH))
+        {
             assetBrowser.revealAsset(value);
+        }
         ImGui::EndDisabled();
 
         ImGui::PopID();

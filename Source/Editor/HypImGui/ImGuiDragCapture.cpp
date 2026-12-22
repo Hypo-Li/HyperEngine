@@ -6,10 +6,25 @@
 
 namespace hyp
 {
+    namespace
+    {
+        bool gCursorCaptureEnabled = true;
+    }
+
+    void SetCursorCaptureEnabled(bool enabled)
+    {
+        gCursorCaptureEnabled = enabled;
+    }
+
+    bool IsCursorCaptureEnabled()
+    {
+        return gCursorCaptureEnabled;
+    }
+
     void SetCursorCaptured(Window& window, bool captured)
     {
         ImGuiIO& io = ImGui::GetIO();
-        if (captured)
+        if (captured && gCursorCaptureEnabled)
         {
             window.captureCursor();
             io.ConfigFlags |= ImGuiConfigFlags_NoMouse;

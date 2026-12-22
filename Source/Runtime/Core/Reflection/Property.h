@@ -1,8 +1,14 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Type.h"
+#include "../Object/ObjectDefines.h"
+#include "PropertyAttribute.h"
 #include "../Common/EnumBitwise.h"
 
 #include <functional>
+#include <memory>
+#include <type_traits>
+#include <vector>
 
 namespace hyp
 {
@@ -13,8 +19,6 @@ namespace hyp
         Deep,
     };
 
-    // 只影响某个属性要不要被写进存档, 不影响读取(读取按存档里实际写了哪些属性来解析,
-    // 天然兼容这两个 flag 的产物, 见 Serializer::loadStructure/loadClass)。
     enum class PropertyFlags : uint32_t
     {
         None        = 0,
@@ -22,11 +26,12 @@ namespace hyp
         // 这个字段是空的/用不上, 不需要出现在编辑资产里)
         Cook_Only   = 1 << 0,
         // 只在 Archive::isCooking() 为假时才写——只供编辑期使用的数据, 不进 cook 产物
-        Editor_Only = 1 << 1,
+        Edit_Only = 1 << 1,
+        Non_Owning = 1 << 2,
     };
     ENABLE_ENUM_CLASS_BITWISE(PropertyFlags)
 
-    class Property
+    class HYP_TYPE_API Property
     {
     public:
         HString getName() const noexcept
@@ -59,14 +64,44 @@ namespace hyp
             setRawValue(instance, value);
         }
 
+        // 没有挂元素 setter 时返回 false, 什么都不做。
+        virtual bool setElementValue(void* instance, size_t index, const void* element) const
+        {
+            return false;
+        }
+
         virtual void getValue(const void* instance, void* value) const = 0;
         virtual void* getValuePtr(void* instance) const = 0;
         virtual const void* getValuePtr(const void* instance) const = 0;
         virtual bool compare(const void* instance1, const void* instance2) const = 0;
 
+        virtual void visitObjectReferences(const void* instance, ObjectReferenceVisitor& visitor) const = 0;
+
+        // Declared 不可拷贝构造时返回空。
+        virtual std::shared_ptr<void> snapshot(const void* instance) const = 0;
+
+        template <typename A>
+        const A* findAttribute() const noexcept
+        {
+            for (const attr::Attribute& attribute : mAttributes)
+            {
+                if (const A* found = std::get_if<A>(&attribute))
+                    return found;
+            }
+            return nullptr;
+        }
+
+        template <typename A>
+        bool hasAttribute() const noexcept
+        {
+            return findAttribute<A>() != nullptr;
+        }
+
     protected:
         Property(HString name, CopyPolicy copyPolicy, PropertyFlags flags = PropertyFlags::None) :
             mName(name), mCopyPolicy(copyPolicy), mFlags(flags) {}
+
+        std::vector<attr::Attribute> mAttributes;
 
     private:
         HString mName;
@@ -85,11 +120,32 @@ namespace hyp
 
         TProperty(HString name, MemberPtr memberPtr, CopyPolicy copyPolicy, PropertyFlags flags = PropertyFlags::None);
 
-        // 没挂过就是空的, operator bool() 天然就是"有没有自定义 setter"的判断, 不需要额外的
-        // 查询方法。
-        void setCustomSetter(SetterFn setter) noexcept
+        template <typename Fn> requires std::is_member_function_pointer_v<Fn> || std::is_invocable_v<Fn, Owner&, const Declared&>
+        TProperty* setCustomSetter(Fn fn)
         {
-            mSetter = std::move(setter);
+            if constexpr (std::is_member_function_pointer_v<Fn>)
+                mSetter = [fn](Owner& owner, const Declared& value) { (owner.*fn)(value); };
+            else
+                mSetter = std::move(fn);
+            return this;
+        }
+
+        template <typename Fn> requires std::is_same_v<Declared, std::vector<typename Declared::value_type>> && std::is_invocable_v<Fn, Owner&, size_t, const typename Declared::value_type&>
+        TProperty* setCustomElementSetter(Fn setter)
+        {
+            using Element = typename Declared::value_type;
+            mElementSetter = [setter = std::move(setter)](Owner& owner, size_t index, const void* element)
+            {
+                setter(owner, index, *static_cast<const Element*>(element));
+            };
+            return this;
+        }
+
+        template <typename A>
+        TProperty* addAttribute(A&& attribute)
+        {
+            mAttributes.emplace_back(std::in_place_type<std::decay_t<A>>, std::forward<A>(attribute));
+            return this;
         }
 
         virtual Type* getDeclaredType() const override;
@@ -106,8 +162,22 @@ namespace hyp
 
         virtual bool compare(const void* instance1, const void* instance2) const override;
 
+        virtual void visitObjectReferences(const void* instance, ObjectReferenceVisitor& visitor) const override;
+
+        virtual std::shared_ptr<void> snapshot(const void* instance) const override;
+
+        virtual bool setElementValue(void* instance, size_t index, const void* element) const override
+        {
+            if (!mElementSetter)
+                return false;
+
+            mElementSetter(*static_cast<Owner*>(instance), index, element);
+            return true;
+        }
+
     private:
         MemberPtr mMemberPtr;
         SetterFn mSetter;
+        std::function<void(Owner&, size_t, const void*)> mElementSetter;
     };
 }

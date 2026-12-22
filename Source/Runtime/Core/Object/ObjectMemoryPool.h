@@ -2,8 +2,10 @@
 #include <memory>
 #include <cassert>
 #include <cmath>
+#include <bitset>
 
 #include "ObjectDefines.h"
+#include "GarbageCollector.h"
 #include "../Common/Types.h"
 
 namespace hyp
@@ -16,38 +18,41 @@ namespace hyp
     public:
         ObjectMemoryPool()
         {
-            mVersions.reserve(kChunkCapacity);
-            mFreeIndices.reserve(kChunkCapacity);
+            mGenerations.reserve(kChunkCapacity);
+            mFreeSlots.reserve(kChunkCapacity);
         }
 
         ~ObjectMemoryPool()
         {
-            assert(mFreeIndices.size() == mVersions.size());
+            assert(mFreeSlots.size() == mGenerations.size());
         }
 
         T* allocate(ObjectHandle& handle)
         {
-            if (mFreeIndices.empty())
+            if (mFreeSlots.empty())
             {
-                uint32_t indexOffset = static_cast<uint32_t>(mChunks.size() * kChunkCapacity);
+                uint32_t slotOffset = static_cast<uint32_t>(mChunks.size() * kChunkCapacity);
                 mChunks.emplace_back(std::make_unique<Chunk>());
-                mVersions.resize(mVersions.size() + kChunkCapacity, 0);
+                GarbageCollector::get().recordChunkAllocation();
+                mGenerations.resize(mGenerations.size() + kChunkCapacity, 0);
 
-                mFreeIndices.resize(kChunkCapacity);
+                mFreeSlots.resize(kChunkCapacity);
                 for (size_t i = 0; i < kChunkCapacity; ++i)
                 {
-                    mFreeIndices[i] = static_cast<uint32_t>(indexOffset + (kChunkCapacity - i - 1));
+                    mFreeSlots[i] = static_cast<uint32_t>(slotOffset + (kChunkCapacity - i - 1));
                 }
             }
-            uint32_t index = mFreeIndices.back();
-            mFreeIndices.pop_back();
-            handle.index = index;
-            if (mVersions[index] == 0)
-                ++mVersions[index];
-            handle.version = mVersions[index];
+            uint32_t slot = mFreeSlots.back();
+            mFreeSlots.pop_back();
+            handle.slot = slot;
+            if (mGenerations[slot] == 0)
+                ++mGenerations[slot];
+            handle.generation = mGenerations[slot];
 
-            Chunk& chunk = *mChunks[index / kChunkCapacity];
-            T* object = std::launder(reinterpret_cast<T*>(chunk.slots[index % kChunkCapacity].storage));
+            Chunk& chunk = *mChunks[slot / kChunkCapacity];
+            chunk.active.set(slot % kChunkCapacity);
+            GarbageCollector::get().recordObjectAllocation();
+            T* object = std::launder(reinterpret_cast<T*>(chunk.slots[slot % kChunkCapacity].storage));
             return object;
         }
 
@@ -55,13 +60,50 @@ namespace hyp
         {
             assert(isValid(handle));
 
-            mVersions[handle.index]++;
-            mFreeIndices.emplace_back(handle.index);
+            Chunk& chunk = *mChunks[handle.slot / kChunkCapacity];
+            chunk.active.reset(handle.slot % kChunkCapacity);
+            mGenerations[handle.slot]++;
+            mFreeSlots.emplace_back(handle.slot);
         }
 
         bool isValid(ObjectHandle handle) const noexcept
         {
-            return handle.index < mVersions.size() && mVersions[handle.index] == handle.version;
+            return handle.slot < mGenerations.size() && mGenerations[handle.slot] == handle.generation &&
+                mChunks[handle.slot / kChunkCapacity]->active.test(handle.slot % kChunkCapacity);
+        }
+
+        T* resolve(ObjectHandle handle) const noexcept
+        {
+            if (!isValid(handle))
+                return nullptr;
+            const Chunk& chunk = *mChunks[handle.slot / kChunkCapacity];
+            auto* storage = const_cast<uint8_t*>(chunk.slots[handle.slot % kChunkCapacity].storage);
+            return std::launder(reinterpret_cast<T*>(storage));
+        }
+
+        size_t getActiveCount() const noexcept { return mGenerations.size() - mFreeSlots.size(); }
+        size_t getPoolCapacity() const noexcept { return mGenerations.size(); }
+        size_t getChunkCount() const noexcept { return mChunks.size(); }
+        size_t getPoolBytes() const noexcept { return mChunks.size() * sizeof(Chunk); }
+
+        // 调用方必须保证遍历期间没有对象构造、析构或并发修改池。
+        template <typename Fn>
+        void forEachActive(Fn&& fn) const
+        {
+            for (const auto& chunk : mChunks)
+            {
+                if (chunk->active.none())
+                    continue;
+
+                for (size_t i = 0; i < kChunkCapacity; ++i)
+                {
+                    if (chunk->active.test(i))
+                    {
+                        auto* storage = const_cast<uint8_t*>(chunk->slots[i].storage);
+                        fn(std::launder(reinterpret_cast<T*>(storage)));
+                    }
+                }
+            }
         }
 
     private:
@@ -69,9 +111,10 @@ namespace hyp
         {
             struct Slot { alignas(T) uint8_t storage[sizeof(T)]; };
             std::array<Slot, kChunkCapacity> slots;
+            std::bitset<kChunkCapacity> active;
         };
         std::vector<std::unique_ptr<Chunk>> mChunks;
-        std::vector<uint32_t> mVersions;
-        std::vector<uint32_t> mFreeIndices;
+        std::vector<uint32_t> mGenerations;
+        std::vector<uint32_t> mFreeSlots;
     };
 }

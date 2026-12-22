@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <Core/Math/Vector.h>
 #include <Core/Reflection/Reflection.h>
 
@@ -20,7 +21,7 @@ namespace hyp
         float3 halfExtents{};
         uint32_t directionIndex = 0;
     };
-    template <> Type* Reflection::createType<MeshCard>();
+    template <> HYP_API Type* Reflection::createType<MeshCard>();
 
     // Mesh Card 的六个轴对齐方向对应的局部空间正交基——0=+X 1=-X 2=+Y 3=-Y 4=+Z 5=-Z,
     // outAxisZ 是这个方向的朝外法线, outAxisX/outAxisY 是它的切线。这是生成阶段
@@ -29,5 +30,5 @@ namespace hyp
     // 依赖的 RenderBase 放得下)共用的唯一约定, 只在这一处定义——不会为每张卡片单独存三个
     // 轴向量(重复存储, 而且同一个方向的所有卡片这三个向量必然完全相同), 跟 UE 自己的
     // 运行时 FLumenCard 是同一个思路。
-    void getMeshCardDirectionAxes(uint8_t directionIndex, float3& outAxisX, float3& outAxisY, float3& outAxisZ) noexcept;
+    HYP_API void getMeshCardDirectionAxes(uint8_t directionIndex, float3& outAxisX, float3& outAxisY, float3& outAxisZ) noexcept;
 }

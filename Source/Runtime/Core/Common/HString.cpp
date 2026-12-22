@@ -102,14 +102,14 @@ namespace hyp
         }
 
         auto& block = mStringBlocks[mCurrentBlockIndex];
-        uint16_t offset = block->offset;
+        uint16_t offset = static_cast<uint16_t>(block->offset);
         char* dest = &block->data[offset];
 
         *reinterpret_cast<uint16_t*>(dest) = static_cast<uint16_t>(stringLength);
         memcpy(dest + 2, string.data(), stringLength);
-        dest[totalLength - 1] = '\0';
+        dest[2 + stringLength] = '\0';
 
-        block->offset += static_cast<uint16_t>(totalLength);
+        block->offset += static_cast<uint32_t>(totalLength);
 
         HStringId id{ mCurrentBlockIndex, offset };
         mHashIdMap.emplace(hash, id);
@@ -154,19 +154,19 @@ namespace hyp
         }
 
         auto& block = mFullStringBlocks[mCurrentFullStringBlockIndex];
-        uint16_t offset = block->offset;
+        uint16_t offset = static_cast<uint16_t>(block->offset);
         char* dest = &block->data[offset];
 
         *reinterpret_cast<uint16_t*>(dest) = static_cast<uint16_t>(stringLength);
         memcpy(dest + 2, fullStringView.data(), stringLength);
-        dest[totalLength - 1] = '\0';
+        dest[2 + stringLength] = '\0';
 
         if (heapBuf)
         {
             delete[] heapBuf;
         }
 
-        block->offset += static_cast<uint16_t>(totalLength);
+        block->offset += static_cast<uint32_t>(totalLength);
 
         HStringId fullStringId{ mCurrentFullStringBlockIndex, offset };
 

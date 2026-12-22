@@ -1,29 +1,35 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Material.h"
 #include "MaterialFunctionLibrary.h"
 #include "MaterialParameter.h"
 #include "MaterialResourceObserver.h"
 
 #include <Core/Common/Types.h>
-#include <RenderBase/Shader.h>
+#include <RenderBase/Shader/Shader.h>
 
 namespace hyp
 {
     class MaterialInstance;
-    class MaterialTemplate : public Material
+    class HYP_API MaterialTemplate : public Material
     {
         REFLECT_CLASS(MaterialTemplate)
         friend class MaterialFunctionLibrary;
+        friend class MaterialInstance;
     public:
         MaterialTemplate();
 
         ~MaterialTemplate();
+
+        void preDestroy() override;
 
         enum class DirtyFlags : uint8_t
         {
             None = 0,
             Parameters = 1 << 0,
             Pipeline = 1 << 1,
+            Shader = 1 << 2,
+            AlphaCutoff = 1 << 3,
         };
         ENABLE_ENUM_CLASS_BITWISE_FRIEND(DirtyFlags);
 
@@ -32,6 +38,13 @@ namespace hyp
         MaterialDomain getMaterialDomain() const noexcept
         {
             return mMaterialDomain;
+        }
+
+        void setMaterialUsage(MaterialUsage materialUsage) noexcept;
+
+        MaterialUsage getMaterialUsage() const noexcept
+        {
+            return mMaterialUsage;
         }
 
         void setBlendMode(BlendMode blendMode) noexcept;
@@ -46,6 +59,13 @@ namespace hyp
         float getAlphaCutoff() const noexcept
         {
             return mAlphaCutoff;
+        }
+
+        void setDitherOpacityMask(bool ditherOpacityMask) noexcept;
+
+        bool isDitherOpacityMask() const noexcept
+        {
+            return mDitherOpacityMask;
         }
 
         void setShadingModel(ShadingModel shadingModel) noexcept;
@@ -68,27 +88,9 @@ namespace hyp
 
         bool setParameterDefaultValue(uint32_t index, const MaterialParameterValue& newDefaultValue);
 
-        template <typename... Args>
-        bool setParameterDefaultValue(uint32_t index, Args... args)
-        {
-            return setParameterDefaultValue(index, MaterialParameterValue(std::forward<Args>(args)...));
-        }
-
-        bool setParameterDefaultValue(HString name, const MaterialParameterValue& newDefaultValue);
-
-        template <typename... Args>
-        bool setParameterDefaultValue(HString name, Args... args)
-        {
-            return setParameterDefaultValue(name, MaterialParameterValue(std::forward<Args>(args)...));
-        }
-
         std::optional<MaterialParameterValue> getParameterDefaultValue(uint32_t index) const noexcept;
 
-        std::optional<MaterialParameterValue> getParameterDefaultValue(HString name) const noexcept;
-
         void removeParameter(uint32_t index);
-
-        void removeParameter(HString name);
 
         // 只支持交换两个下标(编辑器的上移/下移按钮一次只跟相邻一项换位), 不提供"移动到任意
         // 下标"的通用接口——当前没有用得上后者的场景, 不提前设计。参数顺序决定了生成的
@@ -167,7 +169,7 @@ namespace hyp
         // 预先排除掉选了就会失败的候选项用
         bool canAddMaterialFunctionLibrary(const MaterialFunctionLibrary* library) const noexcept;
 
-        std::span<const TRef<MaterialFunctionLibrary>> getMaterialFunctionLibraries() const noexcept
+        std::span<MaterialFunctionLibrary* const> getMaterialFunctionLibraries() const noexcept
         {
             return mMaterialFunctionLibraries;
         }
@@ -211,9 +213,30 @@ namespace hyp
             return mAnisotropic;
         }
 
+        void setDecalWriteFlags(DecalWriteFlags flags) noexcept;
+
+        DecalWriteFlags getDecalWriteFlags() const noexcept
+        {
+            return mDecalWriteFlags;
+        }
+
+        void setDerivativeMode(DerivativeMode derivativeMode) noexcept;
+
+        DerivativeMode getDerivativeMode() const noexcept
+        {
+            return mDerivativeMode;
+        }
+
+        // nullopt 表示 Automatic 下尚未分析
+        std::optional<bool> requiresImplicitDerivatives() const noexcept;
+
         void apply();
 
         void postLoad() override;
+
+        void finalizeLoad() override;
+
+        void finalizeCopy() override;
 
         DirtyFlags getDirtyFlags() const noexcept
         {
@@ -231,7 +254,7 @@ namespace hyp
     private:
         void createMaterialProxy(MaterialProxyHandle handle) override;
 
-        void unrefMaterialShader();
+        void releaseMaterialShader();
 
         void updateAllParameters();
 
@@ -239,9 +262,10 @@ namespace hyp
 
         std::vector<MaterialParameterMetadata> makeParameterMetadata() const;
 
-        // mParameters + mPrivateTextures, in that order — same order makeParameterMetadata()
-        // uses, which is what the shader's binding slot indices are derived from.
-        std::vector<MaterialParameter> makeEffectiveParameterList() const;
+        // 公开参数、私有纹理和内置参数的顺序必须与 makeParameterMetadata 一致。
+        std::vector<MaterialParameter> makeEffectiveParameterList(float alphaCutoff) const;
+
+        void updateAlphaCutoffParameter(MaterialProxyHandle handle, float alphaCutoff) const;
 
         bool addPrivateTextureValue(HString name, MaterialParameterValue value);
 
@@ -249,12 +273,17 @@ namespace hyp
         // 或者嵌套引用到的某个库变了, 都会走到这里
         void onFunctionLibraryUpdated();
 
+        void registerToFunctionLibraries();
+
         void syncResourceObserver();
 
     private:
         MaterialDomain mMaterialDomain = MaterialDomain::Surface;
+        MaterialUsage mMaterialUsage = MaterialUsage::Default;
         BlendMode mBlendMode = BlendMode::Opaque;
-        float mAlphaCutoff = 0.3333f;
+        static constexpr float kDefaultAlphaCutoff = 0.3333f;
+        float mAlphaCutoff = kDefaultAlphaCutoff;
+        bool mDitherOpacityMask = false;
         ShadingModel mShadingModel = ShadingModel::Standard;
 
         std::vector<MaterialParameter> mParameters;
@@ -262,16 +291,18 @@ namespace hyp
         std::vector<HString> mParameterGroups;
         std::string mMaterialSource;
         std::string mVertexPositionOffsetSource;
-        std::vector<TRef<MaterialFunctionLibrary>> mMaterialFunctionLibraries;
+        std::vector<MaterialFunctionLibrary*> mMaterialFunctionLibraries;
         bool mIsTimeDependent = false;
 
         bool mDoubleSided;
         bool mTangentSpaceNormal;
         bool mAnisotropic = false;
+        DecalWriteFlags mDecalWriteFlags = DecalWriteFlags::Base_Color;
+        DerivativeMode mDerivativeMode = DerivativeMode::Automatic;
+        std::optional<bool> mUsesImplicitDerivatives;
         DirtyFlags mDirtyFlags = DirtyFlags::None;
 
         MaterialShaderHandle mShaderHandle;
-        bool mShaderHandleDirty = true;
 
         std::vector<MaterialInstance*> mInstances;
 
@@ -280,5 +311,5 @@ namespace hyp
 
     ENABLE_ENUM_CLASS_BITWISE(MaterialTemplate::DirtyFlags)
 
-    template <> Type* Reflection::createType<MaterialTemplate>();
+    template <> HYP_API Type* Reflection::createType<MaterialTemplate>();
 }

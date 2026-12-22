@@ -4,9 +4,8 @@
 #include <Common/VertexPositionOffset.slang>
 #include <Common/MaterialIO.slang>
 
-[[vk::binding(0, 3)]]
-StructuredBuffer<InstanceData> sInstanceData;
-
+[MATERIAL_CONSTANTS]
+[MATERIAL_RESOURCES]
 [MATERIAL_IMPLEMENTATION]
 
 [VERTEX_LAYOUT_IMPLEMENTATION]
@@ -33,21 +32,26 @@ ShadowDepthBiasParams PC;
 struct VSOuput
 {
     float4 svPosition : SV_Position;
+#if MATERIAL_USAGE != MATERIAL_USAGE_DEFAULT
+    float2 usageData : TEXCOORD10;
+#endif
     float3 positionVS : TEXCOORD0;
+    float3 normalVS : TEXCOORD1;
+    float4 tangentVS : TEXCOORD2;
 #if VERTEX_HAS_COLOR
-    float4 color : TEXCOORD1;
+    float4 color : TEXCOORD3;
 #endif
 #if VERTEX_HAS_TEXCOORD0
-    float2 texCoord0 : TEXCOORD2;
+    float2 texCoord0 : TEXCOORD4;
 #endif
 #if VERTEX_HAS_TEXCOORD1
-    float2 texCoord1 : TEXCOORD3;
+    float2 texCoord1 : TEXCOORD5;
 #endif
 #if VERTEX_HAS_TEXCOORD2
-    float2 texCoord2 : TEXCOORD4;
+    float2 texCoord2 : TEXCOORD6;
 #endif
 #if VERTEX_HAS_TEXCOORD3
-    float2 texCoord3 : TEXCOORD5;
+    float2 texCoord3 : TEXCOORD7;
 #endif
 };
 
@@ -56,17 +60,25 @@ struct VSOuput
 struct VSStageOutput
 {
     VSOuput varyings;
-    nointerpolation uint instanceIndex : TEXCOORD6;
+    nointerpolation uint instanceIndex : TEXCOORD8;
+    nointerpolation uint subInstanceIndex : TEXCOORD9;
 };
 
-// 阴影 pass 不做光照, 只用 evaluateMaterial() 算 mo.opacity 做 alpha cutout——法线/切线/
-// 视线方向这些跟光照相关的字段没有意义, 填占位值即可
-MaterialInput makeMaterialInput(in VSOuput vsout, in uint instanceIndex)
+MaterialInput makeMaterialInput(in VSOuput vsout, in uint instanceIndex, in uint subInstanceIndex, in bool isFrontFace)
 {
     MaterialInput mi;
-    mi.twoSidedSign = 1.0;
-    mi.normalWS = float3(0, 0, 1);
-    mi.tangentWS = float4(1, 0, 0, 1);
+#if MATERIAL_USAGE == MATERIAL_USAGE_SPLINE_MESH
+    mi.splineDistance = vsout.usageData.x;
+    mi.splineNormalizedDistance = vsout.usageData.y;
+#elif MATERIAL_USAGE == MATERIAL_USAGE_GLOBE
+    mi.globeElevation = vsout.usageData.x;
+    mi.globeElevationExaggeration = vsout.usageData.y;
+#endif
+    mi.instanceIndex = instanceIndex;
+    mi.subInstanceIndex = subInstanceIndex;
+    mi.twoSidedSign = isFrontFace ? 1.0 : -1.0;
+    mi.normalWS = mul(uViewData.worldToViewRot, normalize(vsout.normalVS));
+    mi.tangentWS = float4(mul(uViewData.worldToViewRot, normalize(vsout.tangentVS.xyz)), vsout.tangentVS.w);
 #if VERTEX_HAS_COLOR
     mi.color = vsout.color;
 #else
@@ -104,9 +116,14 @@ MaterialInput makeMaterialInput(in VSOuput vsout, in uint instanceIndex)
     mi.texCoords[3] = mi.texCoords[LAST_TEXCOORD_INDEX];
 #endif
 
-    mi.viewDirWS = float3(0, 0, 1);
+    mi.viewDirWS = mul(uViewData.worldToViewRot, normalize(-vsout.positionVS));
     mi.positionRWS = float4(mul(uViewData.worldToViewRot, vsout.positionVS), -vsout.positionVS.z);
+    mi.pixelPosition = vsout.svPosition.xyz;
+    mi.viewportSize = uViewData.resolution.xy;
+    mi.positionWS.tile = uViewData.cameraOrigin.tile;
+    mi.positionWS.offset = uViewData.cameraOrigin.offset + mi.positionRWS.xyz;
     mi.time = uFrameData.wrappedTime;
+    mi.frameIndex = uFrameData.frameIndex;
     mi.relativeWorldToObject = calculateRelativeWorldToObject(
         sInstanceData[instanceIndex].worldToObjectRS,
         sInstanceData[instanceIndex].objectToWorld.getTranslation(),
@@ -136,16 +153,41 @@ float4 VertexMain(in VSInput input) : SV_Position
         objectToView
     );
 
+#if VERTEX_VIEW_SPACE_POSITION
+    float3 positionVS = geo.position;
+#else
     float3 positionVS = mul(float4(geo.position, 1), objectToView).xyz;
+#endif
 
     // 顶点位置偏移(vertex position offset)按世界空间方向求值, 和 Opaque.slang 的 VertexMain
     // 用同一套约定, 具体语义见 VertexPositionOffset.slang 的注释
+#if HAS_VPO
     VertexPositionOffsetInput vpoi;
+#if VERTEX_VIEW_SPACE_POSITION
+    vpoi.positionOS = calculateObjectPositionFromView(
+        positionVS,
+        uViewData.worldToViewRot,
+        instanceData.worldToObjectRS,
+        instanceData.objectToWorld.getTranslation(),
+        uViewData.cameraOrigin
+    );
+#else
     vpoi.positionOS = geo.position;
+#endif
     vpoi.normalOS = geo.normal;
+    vpoi.tangentOS = geo.tangent;
     vpoi.time = uFrameData.wrappedTime;
     vpoi.objectToWorld = instanceData.objectToWorld;
+    vpoi.color = input.loadColor(0);
+    vpoi.texCoords[0] = input.loadTexCoord(0, 0);
+    vpoi.texCoords[1] = input.loadTexCoord(1, 0);
+    vpoi.texCoords[2] = input.loadTexCoord(2, 0);
+    vpoi.texCoords[3] = input.loadTexCoord(3, 0);
+    const float3 positionRWS = mul(uViewData.worldToViewRot, positionVS);
+    vpoi.positionRWS = positionRWS;
+    vpoi.positionWS = addWorldOffset(uViewData.cameraOrigin, positionRWS);
     positionVS += mul(evaluateVertexPositionOffset(vpoi), uViewData.worldToViewRot);
+#endif
 
     float4 positionCS = mul(float4(positionVS, 1), uViewData.viewToClip);
     positionCS *= 1.0 / positionCS.w;
@@ -167,28 +209,39 @@ float4 VertexMain(in VSInput input) : SV_Position
     positionCS.z += depthBias;
 
 #if BLEND_MODE == BLEND_MODE_MASKED
+    const float3x3 objectToViewRS = mul(instanceData.objectToWorldRS, uViewData.worldToViewRot);
+    const float3x3 objectToViewNormalRot = mul(instanceData.objectToWorldNormalRot, uViewData.worldToViewRot);
+
     VSOuput output;
     output.svPosition = positionCS;
     output.positionVS = positionVS;
+    output.normalVS = mul(geo.normal, objectToViewNormalRot);
+    output.tangentVS = float4(mul(geo.tangent.xyz, objectToViewRS), geo.tangent.w);
 #if VERTEX_HAS_COLOR
-    output.color = getColor(input);
+    output.color = input.loadColor(0);
 #endif
 #if VERTEX_HAS_TEXCOORD0
-    output.texCoord0 = getTexCoord0(input);
+    output.texCoord0 = input.loadTexCoord(0, 0);
 #endif
 #if VERTEX_HAS_TEXCOORD1
-    output.texCoord1 = getTexCoord1(input);
+    output.texCoord1 = input.loadTexCoord(1, 0);
 #endif
 #if VERTEX_HAS_TEXCOORD2
-    output.texCoord2 = getTexCoord2(input);
+    output.texCoord2 = input.loadTexCoord(2, 0);
 #endif
 #if VERTEX_HAS_TEXCOORD3
-    output.texCoord3 = getTexCoord3(input);
+    output.texCoord3 = input.loadTexCoord(3, 0);
 #endif
 
     VSStageOutput stageOutput;
+#if MATERIAL_USAGE == MATERIAL_USAGE_SPLINE_MESH
+    output.usageData = getSplineMaterialData(input, 0);
+#elif MATERIAL_USAGE == MATERIAL_USAGE_GLOBE
+    output.usageData = getGlobeMaterialData(input);
+#endif
     stageOutput.varyings = output;
     stageOutput.instanceIndex = instanceIndex;
+    stageOutput.subInstanceIndex = getSubInstanceIndex(input);
     return stageOutput;
 #else
     return positionCS;
@@ -197,12 +250,17 @@ float4 VertexMain(in VSInput input) : SV_Position
 
 [shader("fragment")]
 #if BLEND_MODE == BLEND_MODE_MASKED
-void FragmentMain(in VSOuput vsout, nointerpolation uint instanceIndex : TEXCOORD6)
+void FragmentMain(
+    in VSOuput vsout,
+    nointerpolation uint instanceIndex : TEXCOORD8,
+    nointerpolation uint subInstanceIndex : TEXCOORD9,
+    bool isFrontFace : SV_IsFrontFace
+)
 {
-    MaterialInput mi = makeMaterialInput(vsout, instanceIndex);
-    MaterialOutput mo;
+    MaterialInput mi = makeMaterialInput(vsout, instanceIndex, subInstanceIndex, isFrontFace);
+    MaterialOutput mo = makeMaterialOutput(mi);
     evaluateMaterial(mi, mo);
-    if (mo.opacity < ALPHA_CUTOFF)
+    if (mo.opacity < BuiltinAlphaCutoff)
         discard;
 }
 #else

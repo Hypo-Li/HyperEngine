@@ -1,7 +1,9 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Buffer.h"
 #include "Texture.h"
 #include "Pipeline.h"
+#include "QueryPool.h"
 
 #include <Core/Common/EnumBitwise.h>
 #include <Core/Math/Vector.h>
@@ -46,6 +48,7 @@ namespace hyp::rhi
         Draw_Indexed,
         Draw_Indirect,
         Draw_Indexed_Indirect,
+        Draw_Mesh_Tasks_Indirect,
 
         Dispatch,
         Dispatch_Indirect,
@@ -61,6 +64,10 @@ namespace hyp::rhi
         // Texture
         Copy_Texture,
         Copy_Texture_To_Buffer,
+
+        Reset_Queries,
+        Write_Timestamp,
+        Resolve_Queries,
 
         // Debug
         Begin_Debug_Group,
@@ -306,6 +313,14 @@ namespace hyp::rhi
         uint32_t stride;
     };
 
+    struct DrawMeshTasksIndirectCommand : public CommandHeader
+    {
+        const Buffer* buffer;
+        uint64_t offset;
+        uint32_t drawCount;
+        uint32_t stride;
+    };
+
     struct DispatchCommand : public CommandHeader
     {
         uint32_t groupCountX;
@@ -410,6 +425,28 @@ namespace hyp::rhi
         // BufferTextureCopyRegion regions[regionCount];
     };
 
+    struct ResetQueriesCommand : public CommandHeader
+    {
+        const QueryPool* pool;
+        uint32_t firstQuery;
+        uint32_t queryCount;
+    };
+
+    struct WriteTimestampCommand : public CommandHeader
+    {
+        const QueryPool* pool;
+        uint32_t queryIndex;
+    };
+
+    struct ResolveQueriesCommand : public CommandHeader
+    {
+        const QueryPool* pool;
+        uint32_t firstQuery;
+        uint32_t queryCount;
+        const Buffer* dstBuffer;
+        uint64_t dstOffset;
+    };
+
     struct BeginDebugGroupCommand : public CommandHeader
     {
         HString label;
@@ -430,7 +467,7 @@ namespace hyp::rhi
     // 才能工作: Vulkan 是一个 VkCommandBuffer(在这个引擎里任何时候都能立即拿到 —— 见
     // Vulkan::CommandList::getHandle()), 但 WebGPU 需要一个活跃的 WGPURenderPassEncoder,
     // 而这个引擎默认按"先记录成一段不透明的 opcode 流, 提交时才重放"的方式使用 rhi::CommandList
-    // (HYP_RHI_COMMAND_RECORDING_IMMEDIATE 默认关闭) —— 重放发生在 RenderGraph 的 execute()
+    // (HYP_RHI_COMMAND_RECORDING_IMMEDIATE 默认开启；关闭时为先记录再重放) —— 若走延迟重放，重放发生在 RenderGraph 的 execute()
     // 早就返回之后(FrameContext::render() 里 device.submit() 内部调用 CommandList::decode()),
     // 所以 pass 的 execute 回调运行期间根本不存在一个"活的" WGPURenderPassEncoder。
     //
@@ -481,6 +518,7 @@ namespace hyp::rhi
     X(void, drawIndexed, (uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance)) \
     X(void, drawIndirect, (const hyp::rhi::Buffer* buffer, uint64_t offset, uint32_t drawCount, uint32_t stride)) \
     X(void, drawIndexedIndirect, (const hyp::rhi::Buffer* buffer, uint64_t offset, uint32_t drawCount, uint32_t stride)) \
+    X(void, drawMeshTasksIndirect, (const hyp::rhi::Buffer* buffer, uint64_t offset, uint32_t drawCount, uint32_t stride)) \
     X(void, dispatch, (uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)) \
     X(void, dispatchIndirect, (const hyp::rhi::Buffer* buffer, uint64_t offset)) \
     X(void, insertBarriers, (std::span<const hyp::rhi::BufferBarrier> bufferBarriers, std::span<const hyp::rhi::TextureBarrier> textureBarriers)) \
@@ -489,12 +527,15 @@ namespace hyp::rhi
     X(void, clearBuffer, (const hyp::rhi::Buffer* dstBuffer, uint64_t dstOffset, uint64_t size)) \
     X(void, copyTexture, (const hyp::rhi::Texture* srcTexture, const hyp::rhi::Texture* dstTexture, std::span<const hyp::rhi::TextureCopyRegion> regions)) \
     X(void, copyTextureToBuffer, (const hyp::rhi::Texture* srcTexture, const hyp::rhi::Buffer* dstBuffer, std::span<const hyp::rhi::BufferTextureCopyRegion> regions)) \
+    X(void, resetQueries, (const hyp::rhi::QueryPool* pool, uint32_t firstQuery, uint32_t queryCount)) \
+    X(void, writeTimestamp, (const hyp::rhi::QueryPool* pool, uint32_t queryIndex)) \
+    X(void, resolveQueries, (const hyp::rhi::QueryPool* pool, uint32_t firstQuery, uint32_t queryCount, const hyp::rhi::Buffer* dstBuffer, uint64_t dstOffset)) \
     X(void, beginDebugGroup, (HString label, float4 color)) \
     X(void, endDebugGroup, ()) \
     X(void, insertDebugMarker, (HString label, float4 color)) \
     X(void, invokeNativeCallback, (const hyp::rhi::NativeRenderCallback& callback))
 
-    class CommandList : public Refable
+    class HYP_API CommandList : public RefCounted
     {
     public:
         CommandList(const Device& device, QueueType queueType);
@@ -549,6 +590,8 @@ namespace hyp::rhi
 
         void drawIndexedIndirect(const Buffer* buffer, uint64_t offset, uint32_t drawCount, uint32_t stride);
 
+        void drawMeshTasksIndirect(const Buffer* buffer, uint64_t offset, uint32_t drawCount, uint32_t stride);
+
         void dispatch(uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ);
 
         void dispatchIndirect(const Buffer* buffer, uint64_t offset);
@@ -564,6 +607,13 @@ namespace hyp::rhi
         void copyTexture(const Texture* srcTexture, const Texture* dstTexture, std::span<const TextureCopyRegion> regions);
 
         void copyTextureToBuffer(const Texture* srcTexture, const Buffer* dstBuffer, std::span<const BufferTextureCopyRegion> regions);
+
+        void resetQueries(const QueryPool* pool, uint32_t firstQuery, uint32_t queryCount);
+
+        void writeTimestamp(const QueryPool* pool, uint32_t queryIndex);
+
+        // dstOffset 必须是 256 的倍数(WebGPU 的限制)
+        void resolveQueries(const QueryPool* pool, uint32_t firstQuery, uint32_t queryCount, const Buffer* dstBuffer, uint64_t dstOffset);
 
         void beginDebugGroup(HString label, float4 color);
 

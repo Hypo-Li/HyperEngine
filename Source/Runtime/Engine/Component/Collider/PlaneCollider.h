@@ -1,10 +1,11 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Collider.h"
 
 namespace hyp
 {
     // 负半空间(x·normal + constant < 0)是实体。
-    class PlaneCollider : public Collider
+    class HYP_API PlaneCollider : public Collider
     {
         REFLECT_CLASS(PlaneCollider)
     public:
@@ -58,5 +59,5 @@ namespace hyp
         float mHalfExtent = 1000.0f;
     };
 
-    template <> Type* Reflection::createType<PlaneCollider>();
+    template <> HYP_API Type* Reflection::createType<PlaneCollider>();
 }

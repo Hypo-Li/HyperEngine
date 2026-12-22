@@ -2,10 +2,11 @@
 #include "../../Context.h"
 #include "../../Framework/Entity.h"
 #include "../../Framework/Scene.h"
+#include <Core/Object/GarbageCollector.h>
 
 #include <RenderBase/RenderFrontend.h>
-#include <Renderer/SceneProxy.h>
-#include <Renderer/SkyLightProxy.h>
+#include <Renderer/Proxy/SceneProxy.h>
+#include <Renderer/Proxy/Environment/SkyLightProxy.h>
 
 #include <bit>
 #include <cassert>
@@ -28,6 +29,13 @@ namespace hyp
 
     SkyLight::~SkyLight()
     {
+    }
+
+    void SkyLight::visitObjectReferences(ObjectReferenceVisitor& visitor) const
+    {
+        Component::visitObjectReferences(visitor);
+        if (mSpecularPrefilter)
+            visitor.visit(mSpecularPrefilter);
     }
 
     void SkyLight::onRegister()
@@ -93,7 +101,7 @@ namespace hyp
             capturePosition = transform.getWorldPosition(),
             intensity = mIntensity,
             color = mColor,
-            visible = getEntity()->isVisible(),
+            visible = getEntity()->isEffectivelyVisible(),
             loadExistingSHCoeff,
             diffuseSHCoeff = mDiffuseSHCoeff](FrameContext& context)
             {
@@ -309,9 +317,9 @@ namespace hyp
         recapture();
     }
 
-    TRef<TextureCube> SkyLight::createSpecularPrefilter()
+    TextureCube* SkyLight::createSpecularPrefilter()
     {
-        TRef<TextureCube> texture = createObject<TextureCube>(this);
+        TextureCube* texture = createObject<TextureCube>(this);
         texture->initialize(mPrefilterResolution, PixelFormat::RGBA16_SFLOAT);
         return texture;
     }
@@ -336,19 +344,28 @@ namespace hyp
         auto future = promise->get_future();
         const uint32_t serial = ++mCaptureSerial;
 
-        TRef<TextureCube> captureTarget = mSpecularPrefilter;
+        TextureCube* captureTarget = mSpecularPrefilter;
         if (!isSpecularPrefilterValid())
             captureTarget = createSpecularPrefilter();
         TextureProxyHandle captureTargetHandle = captureTarget->getOrCreateTextureProxy();
 
         auto& renderFrontend = Context::get().getRenderFrontend();
+        ObjectHandle lightHandle = getHandle();
+        ObjectHandle targetHandle = captureTarget->getHandle();
+        auto lightRoot = std::make_shared<GCScopeRoot>(GarbageCollector::get(), this);
+        auto targetRoot = std::make_shared<GCScopeRoot>(GarbageCollector::get(), captureTarget);
         renderFrontend.onFutureReady(
             std::move(future),
-            [skyLight = TRef<SkyLight>(this),
-            captureTarget,
+            [lightHandle,
+            targetHandle,
+            lightRoot = std::move(lightRoot),
+            targetRoot = std::move(targetRoot),
             serial](SkyLightCaptureResult result) mutable
             {
-                skyLight->applyCaptureResult(std::move(result), std::move(captureTarget), serial);
+                auto* skyLight = lightHandle.clazz ? lightHandle.clazz->resolve<SkyLight>(lightHandle) : nullptr;
+                auto* target = targetHandle.clazz ? targetHandle.clazz->resolve<TextureCube>(targetHandle) : nullptr;
+                if (skyLight && target)
+                    skyLight->applyCaptureResult(std::move(result), target, serial);
             }
         );
 
@@ -366,7 +383,7 @@ namespace hyp
         );
     }
 
-    void SkyLight::applyCaptureResult(SkyLightCaptureResult&& result, TRef<TextureCube> captureTarget, uint32_t serial)
+    void SkyLight::applyCaptureResult(SkyLightCaptureResult&& result, TextureCube* captureTarget, uint32_t serial)
     {
         // 后发出的请求会取代先发出的, 过期的结果整份丢弃。
         if (serial != mCaptureSerial)
@@ -388,8 +405,8 @@ namespace hyp
 
         // Keep the old GPU proxy alive until the render-thread pointer swap has
         // been enqueued. Its destruction command will therefore run afterwards.
-        TRef<TextureCube> previousPrefilter = std::move(mSpecularPrefilter);
-        mSpecularPrefilter = std::move(captureTarget);
+        GCScopeRoot previousPrefilter(GarbageCollector::get(), mSpecularPrefilter);
+        mSpecularPrefilter = captureTarget;
 
         if (!mProxyHandle.isValid())
             return;
@@ -418,14 +435,22 @@ namespace hyp
     {
         auto c = new TClass<SkyLight, Component>("SkyLight");
         c->setDisplayName("Sky Light");
-        c->addProperty("Light Source", &SkyLight::mLightSource);
-        c->addProperty("Environment Map", &SkyLight::mEnvironmentMap);
-        c->addProperty("Diffuse SH Coeff", &SkyLight::mDiffuseSHCoeff);
-        c->addProperty("Cached Prefilter Data", &SkyLight::mCachedPrefilterData);
-        c->addProperty("Prefilter Resolution", &SkyLight::mPrefilterResolution);
-        c->addProperty("Real Time Capture", &SkyLight::mRealTimeCapture);
-        c->addProperty("Intensity", &SkyLight::mIntensity);
-        c->addProperty("Color", &SkyLight::mColor);
+        c->addProperty("Light Source", &SkyLight::mLightSource)->setCustomSetter(&SkyLight::setLightSource);
+        c->addProperty("Environment Map", &SkyLight::mEnvironmentMap)->addAttribute(attr::AssetPicker{})->setCustomSetter(&SkyLight::setEnvironmentMap);
+        c->addProperty("Diffuse SH Coeff", &SkyLight::mDiffuseSHCoeff)->addAttribute(attr::Hidden{});
+        c->addProperty("Cached Prefilter Data", &SkyLight::mCachedPrefilterData)->addAttribute(attr::Hidden{});
+        c->addProperty("Prefilter Resolution", &SkyLight::mPrefilterResolution)
+            ->setCustomSetter(&SkyLight::setPrefilterResolution)
+            ->addAttribute(attr::DisplayPriority{ 2 });
+        c->addProperty("Real Time Capture", &SkyLight::mRealTimeCapture)
+            ->setCustomSetter(&SkyLight::setRealTimeCapture)
+            ->addAttribute(attr::EnableIf([](const Object& object)
+            {
+                return static_cast<const SkyLight&>(object).getLightSource() == SkyLightSource::Captured_Sky;
+            }))
+            ->addAttribute(attr::DisplayPriority{ 1 });
+        c->addProperty("Intensity", &SkyLight::mIntensity)->setCustomSetter(&SkyLight::setIntensity)->addAttribute(attr::Range{ 0.0f, 20.0f, 0.05f });
+        c->addProperty("Color", &SkyLight::mColor)->setCustomSetter(&SkyLight::setColor)->addAttribute(attr::LinearColor{});
         return c;
     }
 }

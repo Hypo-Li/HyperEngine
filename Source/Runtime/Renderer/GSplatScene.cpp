@@ -1,4 +1,4 @@
-#include "GSplatScene.h"
+#include <Renderer/GSplatScene.h>
 
 namespace hyp
 {
@@ -184,7 +184,7 @@ namespace hyp
 
         if (mSplatCapacity < mTotalSplatCount)
         {
-            TRef<rhi::Buffer> oldSplatDataBuffer = mSplatDataBuffer;
+            TRefCountPtr<rhi::Buffer> oldSplatDataBuffer = mSplatDataBuffer;
             mSplatCapacity = std::max(mTotalSplatCount, mSplatCapacity * 2);
             rhi::BufferDesc bufferDesc;
             bufferDesc.size = static_cast<uint64_t>(mSplatCapacity) * sizeof(GPUSplatData);
@@ -255,7 +255,7 @@ namespace hyp
                 rhi::BufferDesc auxBufferDesc;
                 auxBufferDesc.size = static_cast<uint64_t>(aliveTotalCount) * sizeof(GPUSplatData);
                 auxBufferDesc.usage = rhi::BufferUsage::Storage | rhi::BufferUsage::Transfer_Src | rhi::BufferUsage::Transfer_Dst;
-                TRef<rhi::Buffer> auxBuffer = mRenderBackend.getDevice().createBuffer(auxBufferDesc, rhi::MemoryType::Gpu_Only);
+                TRefCountPtr<rhi::Buffer> auxBuffer = mRenderBackend.getDevice().createBuffer(auxBufferDesc, rhi::MemoryType::Gpu_Only);
 
                 std::vector<rhi::BufferCopyRegion> copyRegions(srcGSplatInfos.size());
                 for (uint32_t i = 0; i < copyRegions.size(); ++i)

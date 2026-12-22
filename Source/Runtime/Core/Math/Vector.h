@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <glm/glm.hpp>
 #include "../Reflection/Reflection.h"
 
@@ -25,18 +26,18 @@ namespace hyp
     using int4 = TVector4<int>;
     using uint4 = TVector4<unsigned int>;
 
-    template <> Type* Reflection::createType<float2>();
-    template <> Type* Reflection::createType<double2>();
-    template <> Type* Reflection::createType<int2>();
-    template <> Type* Reflection::createType<uint2>();
+    template <> HYP_API Type* Reflection::createType<float2>();
+    template <> HYP_API Type* Reflection::createType<double2>();
+    template <> HYP_API Type* Reflection::createType<int2>();
+    template <> HYP_API Type* Reflection::createType<uint2>();
 
-    template <> Type* Reflection::createType<float3>();
-    template <> Type* Reflection::createType<double3>();
-    template <> Type* Reflection::createType<int3>();
-    template <> Type* Reflection::createType<uint3>();
+    template <> HYP_API Type* Reflection::createType<float3>();
+    template <> HYP_API Type* Reflection::createType<double3>();
+    template <> HYP_API Type* Reflection::createType<int3>();
+    template <> HYP_API Type* Reflection::createType<uint3>();
 
-    template <> Type* Reflection::createType<float4>();
-    template <> Type* Reflection::createType<double4>();
-    template <> Type* Reflection::createType<int4>();
-    template <> Type* Reflection::createType<uint4>();
+    template <> HYP_API Type* Reflection::createType<float4>();
+    template <> HYP_API Type* Reflection::createType<double4>();
+    template <> HYP_API Type* Reflection::createType<int4>();
+    template <> HYP_API Type* Reflection::createType<uint4>();
 }

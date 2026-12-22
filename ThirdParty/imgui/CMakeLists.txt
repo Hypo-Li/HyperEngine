@@ -20,6 +20,9 @@ set(IMGUI_BACKEND_SOURCES
 
 # 创建 ImGui 静态库
 add_library (imgui STATIC ${IMGUI_CORE_SOURCES} ${IMGUI_BACKEND_SOURCES})
+if(MSVC)
+    target_compile_options(imgui PRIVATE /utf-8)
+endif()
 add_library (imgui::imgui ALIAS imgui)
 
 target_include_directories(imgui
@@ -31,22 +34,23 @@ target_include_directories(imgui
 find_package(glfw3 CONFIG REQUIRED)
 find_package(Dawn CONFIG REQUIRED)
 find_package(freetype CONFIG REQUIRED)
+find_package(Vulkan REQUIRED)
 
 target_compile_definitions(imgui PUBLIC
-    IMGUI_IMPL_VULKAN_USE_VOLK
     IMGUI_IMPL_WEBGPU_BACKEND_DAWN
     # Material Symbols 图标字体(Source/Runtime/HypImGui/IconsMaterialSymbols.h)的码点范围
     # [ICON_MIN_MS, ICON_MAX_MS] = [0xe003, 0xffffd] 大量超出 0xFFFF, 16-bit ImWchar 装不下——
     # 通过编译定义开 imconfig.h 里本来就留好的这个开关, 不直接改 ThirdParty 里的文件。
     IMGUI_USE_WCHAR32
 )
+target_compile_definitions(imgui PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
 
 target_link_libraries(imgui
     PUBLIC
         glfw
-        volk::volk
         dawn::webgpu_dawn
         freetype
+    PRIVATE Vulkan::Headers
 )
 
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES ${IMGUI_CORE_SOURCES} ${IMGUI_BACKEND_SOURCES})

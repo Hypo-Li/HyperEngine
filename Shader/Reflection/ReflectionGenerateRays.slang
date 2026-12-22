@@ -13,7 +13,7 @@
 DepthTexture2D SceneDepthImage;
 
 [[vk::binding(1, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(2, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -23,6 +23,8 @@ Texture2D<float4> GbufferCImage;
 
 [[vk::binding(4, 2)]]
 Texture2D<float4> GbufferDImage;
+[[vk::binding(8, 2)]]
+Texture2D<uint> GbufferEImage;
 
 [[vk::binding(5, 2)]]
 Texture2D<float4> BlueNoiseVec2Texture;
@@ -69,11 +71,12 @@ void ComputeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
     float3 viewDirVS = normalize(-fragPosVS.xyz);
     float3 viewDirWS = mul(uViewData.worldToViewRot, viewDirVS);
 
-    uint2 gbufferA = GbufferAImage[pixel];
+    float4 gbufferA = GbufferAImage[pixel];
     float4 gbufferB = GbufferBImage[pixel];
     float4 gbufferC = GbufferCImage[pixel];
     float4 gbufferD = GbufferDImage[pixel];
-    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, viewDirWS);
+    uint gbufferE = GbufferEImage[pixel];
+    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, gbufferE, viewDirWS);
 
     // 清漆像素追专属光线用的是顶层(清漆)法线/粗糙度, 不是底层——R8 已核对的角色映射见计划文档 §3.8
     bool isClearCoat = sp.shadingModel == ShadingModel::Clear_Coat;

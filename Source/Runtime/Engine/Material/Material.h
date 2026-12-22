@@ -1,16 +1,19 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <Core/Object/Object.h>
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 namespace hyp
 {
-    class Material : public Object
+    class HYP_API Material : public Object
     {
         REFLECT_CLASS(Material)
     public:
         Material();
 
         ~Material() noexcept;
+
+        void preDestroy() override;
 
         MaterialProxyHandle getOrCreateMaterialProxy();
 
@@ -30,5 +33,5 @@ namespace hyp
         MaterialProxyHandle mProxyHandle;
     };
 
-    template <> Type* Reflection::createType<Material>();
+    template <> HYP_API Type* Reflection::createType<Material>();
 }

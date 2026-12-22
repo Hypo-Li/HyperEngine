@@ -2,6 +2,9 @@
 #include "WorldCoordinate.slang"
 #include <Common/Defines.slang>
 
+// set3 里 [0, DRAW_BINDING_COUNT) 归顶点布局文件, Pass 私有资源接在后面; DRAW_BINDING_COUNT 由布局文件定义
+#define PASS_BINDING(k) (DRAW_BINDING_COUNT + (k))
+
 struct FrameData
 {
     float wrappedTime;
@@ -31,6 +34,20 @@ TextureCube BindlessTextureCubes[];
 
 [[vk::binding(6, 0)]]
 SamplerState BindlessSamplers[];
+
+// 模板可以在包含本文件之前覆盖这些宏, 改变材质拿到的 bindless 纹理类型
+#ifndef BINDLESS_TEXTURE2D
+#define BINDLESS_TEXTURE2D(index) BindlessTexture2Ds[index]
+#endif
+#ifndef BINDLESS_TEXTURE2D_ARRAY
+#define BINDLESS_TEXTURE2D_ARRAY(index) BindlessTexture2DArrays[index]
+#endif
+#ifndef BINDLESS_TEXTURE3D
+#define BINDLESS_TEXTURE3D(index) BindlessTexture3Ds[index]
+#endif
+#ifndef BINDLESS_TEXTURE_CUBE
+#define BINDLESS_TEXTURE_CUBE(index) BindlessTextureCubes[index]
+#endif
 #endif
 
 [Flags]
@@ -94,8 +111,41 @@ struct MeshInstanceData
     uint cardRangeSlotBase;
     uint boneMatrixRangeBase;
     uint prevBoneMatrixRangeBase;
-    uint sectionTableBase;
+    uint padding;
+    uint splineIntervalBase;
+    uint flags;
 };
+
+// 跟 hyp::MeshInstanceFlags(SceneProxyData.h)必须保持一致
+static const uint kMeshInstanceFlagGlobalDistanceFieldCandidate = 1u << 0;
+static const uint kMeshInstanceFlagGlobalDistanceFieldDynamic = 1u << 1;
+
+// 旧 Resolve 测试路径中 VisBuffer.x 使用的打包布局。
+uint unpackMeshInstanceIndex(uint word)
+{
+    return word & ((1u << MESH_INSTANCE_INDEX_BITS) - 1u);
+}
+
+uint unpackSubInstanceIndex(uint word)
+{
+    return word >> MESH_INSTANCE_INDEX_BITS;
+}
+
+uint packSectionAndPrimitiveId(uint sectionIndex, uint primitiveId)
+{
+    return (sectionIndex << VIS_BUFFER_PRIMITIVE_ID_BITS) | (primitiveId & ((1u << VIS_BUFFER_PRIMITIVE_ID_BITS) - 1u));
+}
+
+uint unpackVisSectionIndex(uint visY)
+{
+    return visY >> VIS_BUFFER_PRIMITIVE_ID_BITS;
+}
+
+uint unpackVisPrimitiveId(uint visY)
+{
+    return visY & ((1u << VIS_BUFFER_PRIMITIVE_ID_BITS) - 1u);
+}
+
 
 struct ViewData
 {

@@ -1,8 +1,11 @@
 #include "AssetManager.h"
+#include <Core/Common/LogSystem.h>
+#include <Core/Common/WorkerThreadPool.h>
 #include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <fstream>
+#include <unordered_set>
 
 namespace hyp
 {
@@ -36,10 +39,21 @@ namespace hyp
 
     AssetManager::AssetManager()
     {
+        auto& gc = GarbageCollector::get();
+        mRetirementObserverId = gc.addRetirementObserver([this](Object* object)
+        {
+            if (!GarbageCollector::get().isPhysicalReclamationEnabled())
+                return;
+            auto it = mGuidAssetMap.find(object->getGuid());
+            if (it != mGuidAssetMap.end() && it->second->mRootObject == object &&
+                it->second->getState() == AssetState::Loaded)
+                it->second->forceUnload();
+        });
     }
 
     AssetManager::~AssetManager()
     {
+        GarbageCollector::get().removeRetirementObserver(mRetirementObserverId);
     }
 
     void AssetManager::initialize(
@@ -66,6 +80,7 @@ namespace hyp
         // 而不是读取这里算出来的一份快照。
         for (const std::unique_ptr<Asset>& asset : mAssets)
         {
+            asset->addReferences(asset->getImportEntries());
             for (const AssetImportEntry& importEntry : asset->getImportEntries())
             {
                 if (mGuidAssetMap.find(importEntry.guid) == mGuidAssetMap.end())
@@ -129,6 +144,11 @@ namespace hyp
                 std::unique_ptr<Asset> asset(new Asset(*this, assetPath, nullptr));
                 asset->initializeFromHeader(header);
 
+                std::error_code sizeEc;
+                const std::uintmax_t fileSize = entry.file_size(sizeEc);
+                if (!sizeEc)
+                    asset->mFileSize = fileSize;
+
                 mGuidAssetMap[asset->getRootGuid()] = asset.get();
                 mPathAssetMap[asset->getPath()] = asset.get();
                 mAssets.push_back(std::move(asset));
@@ -172,9 +192,89 @@ namespace hyp
         return nullptr;
     }
 
+    void AssetManager::loadAsync(Asset* asset, WorkerThreadPool& threadPool)
+    {
+        if (!asset || asset->getState() == AssetState::Loaded)
+            return;
+
+        std::unordered_set<Asset*> visiting;
+        std::unordered_set<Asset*> visited;
+
+        auto enqueueTree = [&](auto& self, Asset* current) -> void {
+            if (!current || current->getState() == AssetState::Loaded || visited.contains(current))
+                return;
+
+            assert(!visiting.contains(current) && "circular asset dependency is not supported");
+            visiting.insert(current);
+
+            for (const AssetImportEntry& entry : current->getImportEntries())
+            {
+                if (Asset* dep = getAsset(entry.guid))
+                    self(self, dep);
+            }
+
+            visiting.erase(current);
+            visited.insert(current);
+
+            if (current->getState() == AssetState::Unloaded)
+                current->startAsyncLoad(threadPool);
+
+            if (current->getState() == AssetState::Loading &&
+                std::find(mPendingAsyncLoads.begin(), mPendingAsyncLoads.end(), current) == mPendingAsyncLoads.end())
+            {
+                mPendingAsyncLoads.push_back(current);
+            }
+        };
+
+        enqueueTree(enqueueTree, asset);
+    }
+
+    void AssetManager::pollAsync()
+    {
+        if (mPendingAsyncLoads.empty())
+            return;
+
+        std::vector<Asset*> remaining;
+        remaining.reserve(mPendingAsyncLoads.size());
+
+        for (Asset* asset : mPendingAsyncLoads)
+        {
+            AssetState state = asset->getState();
+            if (state != AssetState::Loading)
+                continue;
+
+            bool depsReady = true;
+            for (const AssetImportEntry& entry : asset->getImportEntries())
+            {
+                Asset* dep = getAsset(entry.guid);
+                if (dep && dep->getState() != AssetState::Loaded)
+                {
+                    depsReady = false;
+                    break;
+                }
+            }
+
+            if (!depsReady || !asset->pollAsync())
+                remaining.push_back(asset);
+        }
+
+        mPendingAsyncLoads.swap(remaining);
+    }
+
+    void AssetManager::shutdown()
+    {
+        mPendingAsyncLoads.clear();
+        for (const auto& asset : mAssets)
+        {
+            asset->cancelAsyncLoad();
+            if (asset->getState() == AssetState::Loaded)
+                asset->forceUnload();
+        }
+    }
+
     bool AssetManager::moveAsset(Asset* asset, const std::string& newPath)
     {
-        if (!asset || mPathAssetMap.contains(newPath))
+        if (!asset || asset->getState() == AssetState::Loading || mPathAssetMap.contains(newPath))
             return false; // 目标路径已被占用——不能指望 std::filesystem::rename 帮忙挡,
                            // Windows 上普通文件的 rename 是允许静默覆盖已存在目标的
 
@@ -192,6 +292,50 @@ namespace hyp
         return true;
     }
 
+    bool AssetManager::createDirectory(const std::string& virtualDirPath)
+    {
+        std::string directory = virtualDirPath;
+        while (!directory.empty() && directory.back() == '/')
+            directory.pop_back();
+        if (directory != "Engine" && directory != "Project" &&
+            !directory.starts_with(kEnginePrefix) && !directory.starts_with(kProjectPrefix))
+            return false;
+        if ((directory == "Engine" || directory.starts_with(kEnginePrefix)) ?
+            mEngineAssetRoot.empty() : mProjectAssetRoot.empty())
+            return false;
+
+        size_t start = 0;
+        while (start < directory.size())
+        {
+            size_t end = directory.find('/', start);
+            std::string_view part(directory.data() + start,
+                (end == std::string::npos ? directory.size() : end) - start);
+            if (part.empty() || part == "." || part == ".." || part.back() == '.' || part.back() == ' ' ||
+                part.find_first_of("\\:*?\"<>|") != std::string_view::npos ||
+                std::any_of(part.begin(), part.end(), [](unsigned char c) { return c < 32; }))
+                return false;
+            if (end == std::string::npos)
+                break;
+            start = end + 1;
+        }
+
+        try
+        {
+            const std::filesystem::path physicalPath = convertAssetDirectoryToPhysicalPath(directory);
+            if (physicalPath.empty())
+                return false;
+            std::error_code ec;
+            const bool created = std::filesystem::create_directories(physicalPath, ec);
+            if (ec)
+                return false;
+            return created || std::filesystem::is_directory(physicalPath, ec);
+        }
+        catch (const std::system_error&)
+        {
+            return false;
+        }
+    }
+
     bool AssetManager::renameDirectory(const std::string& oldDirPath, const std::string& newDirPath)
     {
         std::filesystem::path oldPhysicalPath = convertAssetDirectoryToPhysicalPath(oldDirPath);
@@ -199,23 +343,23 @@ namespace hyp
         if (oldPhysicalPath.empty() || newPhysicalPath.empty() || std::filesystem::exists(newPhysicalPath))
             return false;
 
-        std::error_code ec;
-        std::filesystem::rename(oldPhysicalPath, newPhysicalPath, ec);
-        if (ec)
-            return false;
-
-        // 物理上目录已经连内容一起搬过去了, 这里只需要把内存里所有以 oldDirPath 为前缀的
-        // 资产路径统一改写成 newDirPath 前缀——先收集一遍再改, 不在遍历 mAssets 的同时改
-        // mPathAssetMap(改写路径不影响 mAssets 本身的顺序/内容, 这里其实边遍历边改也安全,
-        // 但先收集更不容易在以后改动时踩坑)。
         std::string oldPrefix = oldDirPath + "/";
         std::string newPrefix = newDirPath + "/";
         std::vector<Asset*> affected;
         for (const std::unique_ptr<Asset>& assetPtr : mAssets)
         {
             if (assetPtr->getPath().starts_with(oldPrefix))
+            {
+                if (assetPtr->getState() == AssetState::Loading)
+                    return false;
                 affected.push_back(assetPtr.get());
+            }
         }
+
+        std::error_code ec;
+        std::filesystem::rename(oldPhysicalPath, newPhysicalPath, ec);
+        if (ec)
+            return false;
 
         for (Asset* asset : affected)
         {
@@ -274,6 +418,7 @@ namespace hyp
         if (ec)
             return false;
 
+        asset->removeReferences(asset->getImportEntries());
         mGuidAssetMap.erase(rootGuid);
         mPathAssetMap.erase(path);
 
@@ -283,6 +428,112 @@ namespace hyp
         mAssets.erase(it);
 
         return true;
+    }
+
+    bool AssetManager::tryDeleteDirectory(const std::string& dirPath)
+    {
+        const std::filesystem::path physicalDir = convertAssetDirectoryToPhysicalPath(dirPath);
+        if (physicalDir.empty() || !std::filesystem::is_directory(physicalDir))
+            return false;
+
+        const std::string prefix = dirPath + "/";
+        std::vector<Asset*> assets;
+        std::unordered_set<Guid> guids;
+        for (const std::unique_ptr<Asset>& asset : mAssets)
+        {
+            if (asset->getPath().starts_with(prefix))
+            {
+                assets.push_back(asset.get());
+                guids.insert(asset->getRootGuid());
+            }
+        }
+
+        try
+        {
+            for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(physicalDir))
+            {
+                if (entry.is_directory())
+                    continue;
+                if (entry.path().extension() != kAssetExtension || !mPathAssetMap.contains(convertPhysicalPathToAssetPath(entry.path())))
+                {
+                    LOG_WARN("Cannot delete folder {}: it contains unregistered file {}", dirPath, entry.path().generic_string());
+                    return false;
+                }
+            }
+        }
+        catch (const std::filesystem::filesystem_error&)
+        {
+            LOG_WARN("Cannot delete folder {}: failed to enumerate its files", dirPath);
+            return false;
+        }
+
+        const std::unordered_set<Asset*> assetSet(assets.begin(), assets.end());
+        for (const std::unique_ptr<Asset>& other : mAssets)
+        {
+            if (assetSet.contains(other.get()))
+                continue;
+            for (const AssetImportEntry& importEntry : other->getImportEntries())
+            {
+                if (guids.contains(importEntry.guid))
+                {
+                    LOG_WARN("Cannot delete folder {}: asset {} outside it references {}", dirPath, other->getPath(), importEntry.assetPath);
+                    return false;
+                }
+            }
+        }
+
+        // 目录内的资产互相引用时, 引用方卸载后被引用方的引用计数才会降下来, 所以反复尝试直到没有进展
+        std::vector<Asset*> loaded = assets;
+        for (bool progress = true; progress && !loaded.empty();)
+        {
+            const size_t before = loaded.size();
+            std::erase_if(loaded, [](Asset* asset) { return asset->tryUnload(); });
+            progress = loaded.size() < before;
+        }
+        if (!loaded.empty())
+        {
+            LOG_WARN("Cannot delete folder {}: asset {} is still in use", dirPath, loaded.front()->getPath());
+            return false;
+        }
+
+        std::unordered_set<Asset*> deleted;
+        for (Asset* asset : assets)
+        {
+            std::error_code ec;
+            std::filesystem::remove(asset->getPhysicalPath(), ec);
+            if (ec)
+            {
+                LOG_WARN("Failed to delete file of asset {}", asset->getPath());
+                continue;
+            }
+            asset->removeReferences(asset->getImportEntries());
+            mGuidAssetMap.erase(asset->getRootGuid());
+            mPathAssetMap.erase(asset->getPath());
+            deleted.insert(asset);
+        }
+        std::erase_if(mAssets, [&deleted](const std::unique_ptr<Asset>& asset) { return deleted.contains(asset.get()); });
+
+        if (deleted.size() != assets.size())
+            return false;
+
+        std::error_code ec;
+        std::filesystem::remove_all(physicalDir, ec);
+        return !ec;
+    }
+
+    uint32_t AssetManager::unloadUnusedAssets()
+    {
+        uint32_t before = 0;
+        for (const auto& asset : mAssets)
+            if (asset->getState() == AssetState::Loaded)
+                ++before;
+        if (!GarbageCollector::get().collectGarbage(true))
+            return 0;
+        uint32_t after = 0;
+        for (const auto& asset : mAssets)
+            if (asset->getState() == AssetState::Loaded)
+                ++after;
+        return before >= after ? before - after : 0;
     }
 
     std::filesystem::path AssetManager::convertAssetPathToPhysicalPath(const std::string& assetPath)

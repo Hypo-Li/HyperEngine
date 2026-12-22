@@ -1,4 +1,4 @@
-#include "MaterialTypes.h"
+#include <RenderBase/MaterialTypes.h>
 
 #include <cassert>
 
@@ -14,6 +14,29 @@ namespace hyp
         e->addValue("User Interface", MaterialDomain::User_Interface);
         e->addValue("Sky", MaterialDomain::Sky);
         return e;
+    }
+
+    template <> Type* Reflection::createType<MaterialUsage>()
+    {
+        auto e = new TEnumeration<MaterialUsage>("MaterialUsage");
+        e->addValue("Default", MaterialUsage::Default);
+        e->addValue("Spline Mesh", MaterialUsage::Spline_Mesh);
+        e->addValue("Globe", MaterialUsage::Globe);
+        e->addValue("Volumetric Cloud", MaterialUsage::Volumetric_Cloud);
+        return e;
+    }
+
+    bool isMaterialUsageSupported(MaterialDomain domain, MaterialUsage usage) noexcept
+    {
+        switch (usage)
+        {
+        case MaterialUsage::Default: return true;
+        case MaterialUsage::Spline_Mesh:
+        case MaterialUsage::Globe: return domain == MaterialDomain::Surface;
+        case MaterialUsage::Volumetric_Cloud: return domain == MaterialDomain::Volume;
+        case MaterialUsage::Count: return false;
+        }
+        return false;
     }
 
     template <> Type* Reflection::createType<BlendMode>()
@@ -33,8 +56,28 @@ namespace hyp
         e->addValue("Unlit", ShadingModel::Unlit);
         e->addValue("Standard", ShadingModel::Standard);
         e->addValue("Clear Coat", ShadingModel::Clear_Coat);
-        e->addValue("Cloth", ShadingModel::Cloth);
+        e->addValue("Sheen", ShadingModel::Sheen);
         e->addValue("From Material", ShadingModel::From_Material);
+        return e;
+    }
+
+    template <> Type* Reflection::createType<DecalWriteFlags>()
+    {
+        auto e = new TEnumeration<DecalWriteFlags>("DecalWriteFlags", true);
+        e->addValue("None", DecalWriteFlags::None);
+        e->addValue("Base Color", DecalWriteFlags::Base_Color);
+        e->addValue("Normal", DecalWriteFlags::Normal);
+        e->addValue("Metallic Roughness Specular", DecalWriteFlags::Metallic_Roughness_Specular);
+        e->addValue("Emissive", DecalWriteFlags::Emissive);
+        return e;
+    }
+
+    template <> Type* Reflection::createType<DerivativeMode>()
+    {
+        auto e = new TEnumeration<DerivativeMode>("DerivativeMode");
+        e->addValue("Automatic", DerivativeMode::Automatic);
+        e->addValue("Analytic", DerivativeMode::Analytic);
+        e->addValue("Implicit", DerivativeMode::Implicit);
         return e;
     }
 
@@ -52,6 +95,20 @@ namespace hyp
         }
         assert(false && "Invalid MaterialDomain");
         return "MATERIAL_DOMAIN_SURFACE";
+    }
+
+    const char* getShaderMacroName(MaterialUsage usage) noexcept
+    {
+        switch (usage)
+        {
+        case MaterialUsage::Default: return "MATERIAL_USAGE_DEFAULT";
+        case MaterialUsage::Spline_Mesh: return "MATERIAL_USAGE_SPLINE_MESH";
+        case MaterialUsage::Globe: return "MATERIAL_USAGE_GLOBE";
+        case MaterialUsage::Volumetric_Cloud: return "MATERIAL_USAGE_VOLUMETRIC_CLOUD";
+        case MaterialUsage::Count: break;
+        }
+        assert(false && "Invalid MaterialUsage");
+        return "MATERIAL_USAGE_DEFAULT";
     }
 
     const char* getShaderMacroName(BlendMode blendMode) noexcept
@@ -76,7 +133,7 @@ namespace hyp
         case ShadingModel::Unlit: return "SHADING_MODEL_UNLIT";
         case ShadingModel::Standard: return "SHADING_MODEL_STANDARD";
         case ShadingModel::Clear_Coat: return "SHADING_MODEL_CLEAR_COAT";
-        case ShadingModel::Cloth: return "SHADING_MODEL_CLOTH";
+        case ShadingModel::Sheen: return "SHADING_MODEL_SHEEN";
         case ShadingModel::From_Material: return "SHADING_MODEL_FROM_MATERIAL";
         case ShadingModel::Count: break;
         }

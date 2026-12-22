@@ -68,7 +68,10 @@ namespace hyp::ed
                         drawList->PopClipRect();
 
                         if (payload->IsDelivery())
+                        {
                             mPendingReorder = PanelReorderRequest{ draggedGuid, insertAfter };
+                            ImGui::SetWindowFocus();
+                        }
                     }
                 }
                 ImGui::EndDragDropTarget();

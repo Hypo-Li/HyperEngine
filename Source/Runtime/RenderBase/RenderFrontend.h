@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #ifndef HYP_SINGLE_THREADED_RENDERING
 #include <semaphore>
 #endif
@@ -7,22 +8,27 @@
 #include <future>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
-#include "ProxyHandle.h"
-#include "RenderCommandQueue.h"
-#include "SamplerProxy.h"
-#include "Shader.h"
+#include <Core/Common/Timer.h>
+
+#include <RenderBase/Profiling/FrameTiming.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
+#include <RenderBase/RenderCommandQueue.h>
+#include <RenderBase/Proxy/SamplerProxy.h>
+#include <RenderBase/Shader/Shader.h>
 
 namespace hyp
 {
     class RenderBackend;
-    class RenderFrontend
+    class HYP_API RenderFrontend
     {
     public:
         RenderFrontend(RenderBackend& backend);
 
         void shutdown();
+        void drainCallbacks();
 
         SamplerProxyHandle getOrCreateSamplerProxy(const rhi::SamplerDesc& desc)
         {
@@ -48,11 +54,26 @@ namespace hyp
 
         void wakeUpRenderThread();
 
-        void beginFrame();
+        void beginFrame(bool timingCapture = false);
 
         void endFrame();
 
         void render(float deltaTime);
+
+        std::vector<TimeSpan> takeBlockedSpans()
+        {
+            return std::exchange(mBlockedSpans, {});
+        }
+
+        void clearBlockedSpans() noexcept
+        {
+            mBlockedSpans.clear();
+        }
+
+        double blockedTotalSeconds() const noexcept
+        {
+            return mBlockedTotalSeconds;
+        }
 
         template <typename T, typename Callback>
         void onFutureReady(std::future<T>&& future, Callback&& callback)
@@ -95,6 +116,7 @@ namespace hyp
 
     private:
         void waitForCommandQueueSpace();
+        void recordBlockedSpan(const Timer& timer);
         void pollFutures();
         RenderCommandQueue& getCommandQueue() noexcept;
 
@@ -106,5 +128,7 @@ namespace hyp
         ProxyHandleAllocator mProxyHandleAllocator;
         SamplerProxyCache mSamplerProxyCache;
         std::vector<std::function<bool()>> mPendingFutures;
+        std::vector<TimeSpan> mBlockedSpans;
+        double mBlockedTotalSeconds = 0.0;
     };
 }

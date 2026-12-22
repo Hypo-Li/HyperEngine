@@ -2,6 +2,7 @@
 
 #include <Core/Common/LogSystem.h>
 #include <cassert>
+#include <string>
 
 namespace hyp::wgpu
 {
@@ -22,6 +23,8 @@ namespace hyp::wgpu
             result |= WGPUBufferUsage_Vertex;
         if (enumHasAnyFlags(usage, rhi::BufferUsage::Indirect))
             result |= WGPUBufferUsage_Indirect;
+        if (enumHasAnyFlags(usage, rhi::BufferUsage::Query_Resolve))
+            result |= WGPUBufferUsage_QueryResolve;
         return result;
     }
 
@@ -65,14 +68,16 @@ namespace hyp::wgpu
     struct BufferMapUserData
     {
         bool done = false;
-        WGPUMapAsyncStatus status;
+        WGPUMapAsyncStatus status = WGPUMapAsyncStatus_Error;
+        std::string message;
     };
 
-    static void onBufferMapped(WGPUMapAsyncStatus status, WGPUStringView /*message*/,
+    static void onBufferMapped(WGPUMapAsyncStatus status, WGPUStringView message,
                                void* userdata1, void* /*userdata2*/)
     {
         auto* data = static_cast<BufferMapUserData*>(userdata1);
         data->status = status;
+        data->message.assign(message.data ? message.data : "", message.data ? message.length : 0);
         data->done = true;
     }
 
@@ -103,7 +108,10 @@ namespace hyp::wgpu
             !waitInfo.completed ||
             userdata.status != WGPUMapAsyncStatus_Success)
         {
-            LOG_ERROR("Failed to map WebGPU buffer");
+            LOG_ERROR(
+                "Failed to map WebGPU buffer '{}' (size {} bytes, wait status {}, map status {}): {}",
+                getDebugName().toCString(), getDesc().size, static_cast<int>(waitStatus), static_cast<int>(userdata.status), userdata.message
+            );
             return nullptr;
         }
 

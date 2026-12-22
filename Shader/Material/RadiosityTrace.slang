@@ -166,7 +166,7 @@ void ComputeMain(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
     WorldCoord referenceOrigin = loadReferenceOrigin();
     GlobalDistanceFieldCascadeInfo cascades[kGlobalDistanceFieldCascadeCount];
     for (uint i = 0; i < uint(kGlobalDistanceFieldCascadeCount); ++i)
-        cascades[i] = globalDistanceFieldCascadeInfoAtIndex(referenceOrigin, i);
+        cascades[i] = globalDistanceFieldCascadeInfoAtIndex(GdfIndirection, i);
 
     GlobalDistanceFieldTraceInput traceInput = setupGlobalDistanceFieldTraceInput(
         rayOrigin, worldRayDir, kMinTraceDistance, kMaxTraceDistance, 1.0, 1.0);

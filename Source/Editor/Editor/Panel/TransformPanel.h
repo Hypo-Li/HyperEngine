@@ -46,9 +46,12 @@ namespace hyp::ed
 
         // 欧拉角只在这里缓存, 不跟着 Transform 内部的四元数每帧来回换算——四元数转欧拉角
         // 会把角度折回规范区间, 拖拽中途每帧这样换一次会卡在区间边界拖不动。只有 mSpace
-        // 变化时才用 Transform 的当前值重新推导, 其余时候(包括拖拽结束后)保留原样;
+        // 变化、或者 Transform 被面板之外的代码改过(版本号对不上 mSyncedVersion)时才用
+        // Transform 的当前值重新推导, 其余时候(包括拖拽结束后)保留原样;
         // undo/redo 走 syncRotationCache() 直接写回, 不受这条限制。
         TransformSpace mRotationCacheSpace;
         float3 mRotationCache;
+        // 面板上一次画完时 Transform 的版本号, 之后再变化说明改动不是面板自己做的
+        uint32_t mSyncedVersion;
     };
 }

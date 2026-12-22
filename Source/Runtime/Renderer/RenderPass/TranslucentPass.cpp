@@ -1,5 +1,5 @@
-#include "TranslucentPass.h"
-#include "RenderPassUtils.h"
+#include <Renderer/RenderPass/TranslucentPass.h>
+#include <Renderer/RenderPass/RenderPassUtils.h>
 
 #include <RenderBase/RenderBackend.h>
 #include <Core/Common/LogSystem.h>
@@ -14,13 +14,6 @@ namespace hyp
     static constexpr uint32_t kLightVolumeDimX = 32;
     static constexpr uint32_t kLightVolumeDimY = 16;
     static constexpr uint32_t kLightVolumeDimZ = 24;
-
-    // TAA 用: 半透明物体既不写深度也不写 Velocity(见 GbufferPass.cpp), depth/motion 两条路径都
-    // 找不到它们, resolve pass 没法靠常规的重投影+disocclusion 检测识别这些像素——所以改成在
-    // stencil 里直接标记, TAAPass 读到这一位就知道要对这个像素做特殊处理(丢弃/大幅降低历史权重,
-    // 具体见 TAA.slang, 思路上对应 UE TAACommon.ush 里 STENCIL_TEMPORAL_RESPONSIVE_AA_MASK 那一类
-    // "这个像素没有可靠运动矢量"的处理)。这个值必须和 TAA.slang 里读 stencil 时用的掩码保持一致。
-    static constexpr uint32_t kTAAStencilBit = 0x01;
 
     struct TranslucentData
     {
@@ -66,7 +59,7 @@ namespace hyp
     // 公共 bind group 里会出现"同一个 set 里又读又写同一张纹理"的冲突。
     struct TranslucentPassStorage
     {
-        TRef<rhi::BindGroupLayout> viewLayout;
+        TRefCountPtr<rhi::BindGroupLayout> viewLayout;
         std::vector<BindGroupCache<13>> perViewCaches;
     };
 
@@ -97,14 +90,14 @@ namespace hyp
     struct LightVolumeInjectStorage
     {
         std::shared_ptr<PassShader> shader;
-        TRef<rhi::BindGroupLayout> passLayout;
+        TRefCountPtr<rhi::BindGroupLayout> passLayout;
         std::vector<BindGroupCache<4>> perSceneCaches;
-        TRef<rhi::Pipeline> pipeline;
+        TRefCountPtr<rhi::Pipeline> pipeline;
     };
 
     namespace
     {
-        TRef<rhi::BindGroupLayout> createTranslucentViewLayout(BindGroupLayoutCache& cache)
+        TRefCountPtr<rhi::BindGroupLayout> createTranslucentViewLayout(BindGroupLayoutCache& cache)
         {
             std::vector<rhi::BindGroupLayoutEntry> entries(13);
 
@@ -225,19 +218,14 @@ namespace hyp
             SkyLightProxy& skyLight
         )
         {
-            auto skyLightData = renderGraph.importBuffer(
-                "TranslucentLightVolumeSrcSH"_hs(scene.getSceneId()),
-                &skyLight.getDataBuffer()
-            );
-
             renderGraph.addComputePass<LightVolumeInjectData>(
                 "LightVolumeInject"_hs,
                 [&](rg::RenderGraph::Builder& builder, LightVolumeInjectData& data)
                 {
-                    builder.markSideEffect();
-
                     data.sceneId = scene.getSceneId();
-                    data.skyLightData = builder.accessBuffer(skyLightData, rhi::BufferUsage::Storage, rg::AccessType::Read_Only);
+                    data.skyLightData = builder.accessBuffer(
+                        getOrImportBuffer(builder, "SkyLightData"_hs(scene.getSceneId()), &skyLight.getDataBuffer()),
+                        rhi::BufferUsage::Storage, rg::AccessType::Read_Only);
 
                     rhi::TextureDesc volumeDesc;
                     volumeDesc.type = rhi::TextureType::Texture_3D;
@@ -265,7 +253,7 @@ namespace hyp
                 },
                 [&rendererContext](rg::ExecuteContext& context, LightVolumeInjectData& data)
                 {
-                    static auto& storage = rendererContext.getPassStorage().getOrCreate<TranslucentPass, LightVolumeInjectStorage>();
+                    auto& storage = rendererContext.getPassStorage().getOrCreate<TranslucentPass, LightVolumeInjectStorage>();
                     auto& renderBackend = context.getRenderBackend();
 
                     if (!storage.shader)
@@ -356,28 +344,7 @@ namespace hyp
             addLightVolumeInjectPass(renderGraph, rendererContext, scene, *activeSkyLight);
         }
 
-        // 天光镜面反射复用 SkyLightProxy 常驻的 prefilter cubemap(SkyLighting.slang 给不透明
-        // 物体用的是同一份), 用独立的 import 名字(不是 IndirectLightingPass 用的那个), 避免
-        // 两个 pass 对同一份纹理各自 import 时互相冲突
         TextureProxy* specularPrefilter = activeSkyLight ? activeSkyLight->getSpecularPrefilter() : nullptr;
-        rg::TextureHandle specularPrefilterHandle;
-        if (specularPrefilter)
-        {
-            specularPrefilterHandle = renderGraph.importTexture(
-                "TranslucentSkyLightPrefilter"_hs(scene.getSceneId()),
-                &specularPrefilter->getTextureView(),
-                rhi::ResourceState::Shader_Sampled
-            );
-        }
-
-        rg::BufferHandle skyLightDataHandle;
-        if (activeSkyLight)
-        {
-            skyLightDataHandle = renderGraph.importBuffer(
-                "TranslucentSkyLightData"_hs(scene.getSceneId()),
-                &activeSkyLight->getDataBuffer()
-            );
-        }
 
         renderGraph.addGraphicsPass<TranslucentData>(
             "Translucent"_hs,
@@ -417,13 +384,16 @@ namespace hyp
                 data.hasSpecularPrefilter = specularPrefilter != nullptr;
                 if (data.hasSpecularPrefilter)
                 {
-                    data.specularPrefilter = builder.sample(specularPrefilterHandle);
+                    data.specularPrefilter = builder.sample(getOrImportTexture(
+                        builder, "ActiveSkyLightPrefilter"_hs(scene.getSceneId()), &specularPrefilter->getTextureView()));
                 }
 
                 data.hasSkyLightData = activeSkyLight != nullptr;
                 if (data.hasSkyLightData)
                 {
-                    data.skyLightData = builder.accessBuffer(skyLightDataHandle, rhi::BufferUsage::Storage, rg::AccessType::Read_Only);
+                    data.skyLightData = builder.accessBuffer(
+                        getOrImportBuffer(builder, "SkyLightData"_hs(scene.getSceneId()), &activeSkyLight->getDataBuffer()),
+                        rhi::BufferUsage::Storage, rg::AccessType::Read_Only);
                 }
 
                 data.hasAtmosphere = atmosphere != nullptr;
@@ -449,7 +419,7 @@ namespace hyp
                     content.assign(static_cast<size_t>(instanceCount) * 2, 0);
 
                     std::vector<uint32_t> overlappingLights;
-                    for (MeshRenderProxy* meshProxy : scene.getMeshRenderProxies())
+                    scene.forEachMeshRenderProxy([&](MeshRenderProxy* meshProxy)
                     {
                         uint32_t instanceIndex = meshProxy->getInstanceIndex();
                         const Boxd& box = meshProxy->getBoundingBox();
@@ -477,7 +447,7 @@ namespace hyp
                             content[instanceIndex * 2 + 1] = static_cast<uint32_t>(overlappingLights.size());
                             content.insert(content.end(), overlappingLights.begin(), overlappingLights.end());
                         }
-                    }
+                    });
 
                     uint32_t bufferElementCount = roundUpToPowerOfTwo(std::max<uint32_t>(static_cast<uint32_t>(content.size()), 64));
                     auto instanceLightIndices = builder.createBuffer(
@@ -620,14 +590,17 @@ namespace hyp
                 HString renderTag = BuiltinRenderTags::Translucent;
                 auto& cmdList = context.getCommandList();
 
-                // Translucent Bucket 按距离排序, 相邻 item 大概率材质不同, 没有 GBufferPass 那种
+                // Translucent Bucket 按距离排序, 相邻 item 大概率材质不同, 没有 OpaquePass 那种
                 // "相邻且材质/geometry/section 都相同就合并成一次 instanced draw" 的空间, 每个
                 // item 单独一次 draw, 但仍然复用同一套 indices buffer 上传机制
                 std::vector<uint32_t> instanceIndices;
+                std::vector<uint32_t> firstInstances;
                 instanceIndices.reserve(data.translucentBucket->size());
+                firstInstances.reserve(data.translucentBucket->size());
                 for (const auto& entry : *data.translucentBucket)
                 {
-                    instanceIndices.push_back((*data.drawItems)[entry.itemIndex].instanceIndex);
+                    firstInstances.push_back(static_cast<uint32_t>(instanceIndices.size() / 2));
+                    (*data.drawItems)[entry.itemIndex].appendInstanceWords(instanceIndices);
                 }
 
                 if (!rendererContext.getIndicesBuffer().upload(cmdList, instanceIndices))
@@ -663,6 +636,7 @@ namespace hyp
 
                 rhi::Pipeline* currentPipeline = nullptr;
                 const rhi::PipelineLayout* instanceBindLayout = nullptr;
+                const rhi::BindGroup* boundInstanceBindGroup = nullptr;
                 MaterialProxy* prevMaterial = nullptr;
                 GeometryProxy* prevGeometry = nullptr;
                 for (uint32_t i = 0; i < data.translucentBucket->size(); ++i)
@@ -708,11 +682,12 @@ namespace hyp
                     }
 
                     // set3 必须排在 set1/set2 之后绑, 否则它们换了布局会让它失效
-                    if (&currentPipeline->getLayout() != instanceBindLayout)
+                    const rhi::BindGroup& instanceBindGroup = data.scene->getVertexLayoutBindGroup(vertexLayout.getType());
+                    if (&currentPipeline->getLayout() != instanceBindLayout || &instanceBindGroup != boundInstanceBindGroup)
                     {
-                        const rhi::BindGroup& instanceBindGroup = data.scene->getDrawBindGroup(vertexLayout.getType());
                         cmdList.setBindGroup(3, rhi::PipelineBindPoint::Graphics, &currentPipeline->getLayout(), &instanceBindGroup, {});
                         instanceBindLayout = &currentPipeline->getLayout();
+                        boundInstanceBindGroup = &instanceBindGroup;
                     }
 
                     if (drawItem.geometry != prevGeometry)
@@ -721,7 +696,7 @@ namespace hyp
                         prevGeometry = drawItem.geometry;
                     }
 
-                    drawItem.draw(cmdList, 1, i);
+                    drawItem.draw(cmdList, drawItem.getInstanceCount(), firstInstances[i]);
                 }
 
                 cmdList.setBindGroup(
@@ -747,7 +722,7 @@ namespace hyp
         auto shaderVariant = material.getOrCreateShaderVariant(renderTag, vertexLayout);
         auto& pipelineCache = rendererContext.getRenderBackend().getPipelineCache();
 
-        const rhi::BindGroupLayout* instanceLayout = &rendererContext.getDrawBindGroupLayout(vertexLayout.getType());
+        const rhi::BindGroupLayout* instanceLayout = &rendererContext.getVertexLayoutBindGroupLayout(vertexLayout.getType());
 
         const rhi::BindGroup* materialParameterBindGroup = material.getParametersBindGroup();
         auto* pipelineLayout = createTranslucentPipelineLayout(

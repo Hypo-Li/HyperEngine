@@ -1,5 +1,7 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../Object/Object.h"
+#include "../Object/GarbageCollector.h"
 #include "../Asset/Asset.h"
 #include "../Common/BulkData.h"
 
@@ -12,7 +14,7 @@ namespace hyp
     // 这个 guid 背后是不是一个真正的 Asset。AssetImportEntry.assetPath 这类"这个 guid 对应
     // 哪个 Asset 文件"的信息是 Asset::save()/load() 自己的事——它们已经握着 AssetManager,
     // 用 getImportEntries() 拿到这里的 guid 列表之后, 自己去查、自己填进最终写盘的表里。
-    class SerializeContext
+    class HYP_API SerializeContext
     {
     public:
         SerializeContext(bool isLoading, Guid rootGuid);
@@ -28,10 +30,7 @@ namespace hyp
 
         Object* getOrCreateObject(int32_t id, bool& isNew);
 
-        // 只读版的 isImported 判断, 不登记进任何表——TSoftRef 存 save 时用它先确认目标是不是
-        // 外部对象, 只有外部对象才能安全调用 getOrRegisterObject() 登记进导入表; 内部对象绝不能
-        // 顺手调 getOrRegisterObject(), 否则会跟目标真正的 owner 字段抢 export 表的"第一次
-        // 注册"名额, 导致目标内容漏写(见 getOrRegisterObject 的 isNew 语义)。
+        // 根据根对象判断强引用是否指向外部对象，不修改导入表。
         bool isImported(const Object* object) const;
 
         // save 完成后,调用方(Asset::save())用这个取出本次遍历发现的 import 列表,
@@ -121,11 +120,12 @@ namespace hyp
         void setBulkSection(std::vector<uint8_t> bulkSection);
 
     private:
+        NoGCGuard mNoGCGuard{ GarbageCollector::get() };
         bool mIsLoading;
         Guid mRootGuid;
         struct ImportTableEntry
         {
-            TRef<Object> object;
+            Object* object;
             Class* clazz;
             Guid guid;
         };
@@ -133,7 +133,7 @@ namespace hyp
         std::unordered_map<Guid, Object*> mKnownObjects;
         struct ExportTableEntry
         {
-            TRef<Object> object;
+            Object* object;
             Class* clazz;
             Guid guid;
             int32_t ownerId;

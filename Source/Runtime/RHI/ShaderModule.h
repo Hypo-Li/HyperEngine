@@ -1,7 +1,7 @@
 #pragma once
 #include <Core/Common/EnumBitwise.h>
 #include <Core/Common/HString.h>
-#include <Core/Common/Refable.h>
+#include <Core/Common/RefCounted.h>
 
 #include <cstdint>
 #include <vector>
@@ -12,13 +12,15 @@ namespace hyp::rhi
     // Geometry, TessControl, TessEval is useless, so we don't support them
     enum class ShaderStage
     {
-        None = 0,
-        Vertex = 1 << 0,
+        None     = 0,
+        Vertex   = 1 << 0,
         Fragment = 1 << 1,
-        Compute = 1 << 2,
+        Compute  = 1 << 2,
+        Task     = 1 << 3,
+        Mesh     = 1 << 4,
 
-        Graphics = Vertex | Fragment,
-        All = Graphics | Compute,
+        Graphics = Vertex | Fragment | Task | Mesh,
+        All      = Graphics | Compute,
     };
     ENABLE_ENUM_CLASS_BITWISE(ShaderStage)
 
@@ -39,7 +41,7 @@ namespace hyp::rhi
     };
 
     class Device;
-    class ShaderModule : public Refable
+    class ShaderModule : public RefCounted
     {
     public:
         ShaderModule(const Device& device, ShaderStage stage, std::vector<uint8_t>&& code, ShaderCodeFormat codeFormat) :

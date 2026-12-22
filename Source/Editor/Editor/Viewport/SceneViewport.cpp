@@ -1,28 +1,41 @@
 #include "SceneViewport.h"
 #include "FlyCameraController.h"
-#include "../RenderPass/PickPass.h"
+#include "GlobeCameraController.h"
+#include "OrbitCameraController.h"
+#include "../RenderPass/GizmoPass.h"
+#include "../RenderPass/SelectionOutlinePass.h"
 
+#include <Core/Reflection/Class.h>
+#include <Core/Reflection/Enumeration.h>
 #include <Engine/Context.h>
+#include <Engine/Input/InputSystem.h>
 #include <Engine/Framework/Scene.h>
 #include <Engine/Framework/Entity.h>
 #include <Engine/Component/Camera/Camera.h>
-#include <Engine/Component/Renderer/MeshRenderer.h>
-#include <Engine/Component/Renderer/QuadRenderer.h>
+#include <Engine/Component/Collider/MeshCollider.h>
+#include <Engine/Component/Renderer/SkeletalMeshRenderer.h>
+#include <Engine/Component/Renderer/StaticMeshRenderer.h>
+#include <Engine/Visualization/ComponentVisualizer.h>
 
-#include <Renderer/CameraProxy.h>
-#include <Renderer/SceneProxy.h>
+#include <Renderer/Proxy/CameraProxy.h>
+#include <Renderer/Proxy/SceneProxy.h>
 #include <RenderBase/RenderFrontend.h>
-#include <RenderBase/TextureProxy.h>
+#include <RenderBase/Proxy/TextureProxy.h>
 
-#include <Core/Math/Frustum.h>
-
+#include <HypImGui/ImGuiAssetCombo.h>
+#include <HypImGui/ImGuiDragCapture.h>
+#include <HypImGui/ImGuiEnumWidgets.h>
 #include <HypImGui/ImGuiFrontend.h>
+#include <HypImGui/ImGuiInterpCurveEditor.h>
+
+#include <imgui_internal.h>
 
 #include <glm/glm.hpp>
 
 #include <algorithm>
 #include <cmath>
-#include <unordered_map>
+#include <cstdio>
+#include <span>
 
 namespace hyp::ed
 {
@@ -49,47 +62,64 @@ namespace hyp::ed
             return availSize;
         }
 
-        // 构造一份"点击视锥"专用的偏心投影矩阵——只把点击点周围一个小窗口(而不是整个 viewport)
-        // 映射到完整的 clip space, 喂给现成的 Frustumd 就能把候选收集范围从整个相机视锥缩小到
-        // 这个小窗口, 不用改 Frustum.h 本身(Gribb-Hartmann 平面提取公式对偏心/带斜切投影矩阵
-        // 一样成立, 这个引擎自己的 TAA jitter 已经在往同一组矩阵分量——GLM 的
-        // result[2][0]/result[2][1]——里塞非零值, 且喂给 Frustumd 用了很久没出过剔除问题,
-        // 见跟用户的讨论)。
-        //
-        // 公式推导(标准数学记号 M[row][col], 下面用 GLM 的 result[col][row] 存取):
-        // 目标: clip_new.xy / w == zoom * (clip_old.xy / w - centerNdc), 且 w_new = w_old = -z
-        // (跟原矩阵一致, 不改近远面处理)。展开:
-        //   clip_new.x = zoom.x * clip_old.x - zoom.x * centerNdc.x * w
-        //              = zoom.x * clip_old.x + zoom.x * centerNdc.x * z   (w = -z)
-        // clip_old.x = M[0][0]*x(其余项原本是 0), 所以:
-        //   新 M[0][0] = zoom.x * 原 M[0][0]        → result[0][0] = zoomX * base[0][0]
-        //   新 M[0][2] = zoom.x * centerNdc.x       → result[2][0] = zoomX * centerNdc.x
-        // y 分量同理。这组符号已经用现有的 TAA jitter 代码(CameraProxy.cpp 里
-        // "jitteredProjectionMatrix[2][0] -= jitterOffsetNDC.x" 那几行, 对应
-        // "新 M[0][2] = -jitterOffsetNDC.x") 交叉验证过, 不是凭空假设。
-        //
-        // 像素→NDC 换算跟这两行反过来: 屏幕像素(左上角原点, Y 向下)要经过 Vulkan 后端那个
-        // "viewport.height = -height" 的翻转(Vulkan::CommandList::setViewportBackend())才变成
-        // 这个引擎 ViewData/Frustum 全程假设的、跟 glm 一致的 Y-up NDC——所以 Y 这里要翻一次号,
-        // X 不用。
-        float4x4 makePickProjection(const float4x4& baseProjection, uint2 viewportExtent, int2 clickPixelPos, int32_t windowRadiusPixels)
+        constexpr float kMoveSpeedUiMin = 1.0e-3f;
+        constexpr float kMoveSpeedUiMax = 1.0e8f;
+
+        void computeSceneTriangleStats(const Scene* scene, uint64_t& outTotalTriangles, uint64_t& outVgTriangles)
         {
-            float ndcX = (float(clickPixelPos.x) / float(viewportExtent.x)) * 2.0f - 1.0f;
-            float ndcY = 1.0f - (float(clickPixelPos.y) / float(viewportExtent.y)) * 2.0f;
+            outTotalTriangles = 0;
+            outVgTriangles = 0;
+            if (!scene)
+                return;
 
-            float zoomX = float(viewportExtent.x) / (float(windowRadiusPixels) * 2.0f);
-            float zoomY = float(viewportExtent.y) / (float(windowRadiusPixels) * 2.0f);
+            for (const Entity* entity : scene->getEntities())
+            {
+                if (!entity || !entity->isEffectivelyVisible())
+                    continue;
 
-            float4x4 result = baseProjection;
-            result[0][0] = baseProjection[0][0] * zoomX;
-            result[1][1] = baseProjection[1][1] * zoomY;
-            result[2][0] = ndcX * zoomX;
-            result[2][1] = ndcY * zoomY;
-            return result;
+                for (const Component* component : entity->getAllComponents())
+                {
+                    if (!component || component->getState() != Component::State::Registered)
+                        continue;
+
+                    if (component->getClass()->isDerivedFrom(StaticMeshRenderer::staticClass()))
+                    {
+                        const auto* smr = static_cast<const StaticMeshRenderer*>(component);
+                        const StaticMesh* mesh = smr->getMesh();
+                        if (mesh && mesh->getLODCount() > 0)
+                        {
+                            const uint64_t tris = mesh->getLOD(0).indexCount / 3u;
+                            outTotalTriangles += tris;
+                            if (mesh->isVirtualGeometry())
+                                outVgTriangles += tris;
+                        }
+                    }
+                    else if (component->getClass()->isDerivedFrom(SkeletalMeshRenderer::staticClass()))
+                    {
+                        const auto* skr = static_cast<const SkeletalMeshRenderer*>(component);
+                        const SkeletalMesh* mesh = skr->getMesh();
+                        if (mesh && mesh->getLODCount() > 0)
+                            outTotalTriangles += mesh->getLOD(0).indexCount / 3u;
+                    }
+                }
+            }
         }
 
-        void drawEditorTestWindow(EditorCamera& camera, Scene* scene)
+        void formatTriangleCount(uint64_t count, char* buf, size_t bufSize)
         {
+            if (count >= 1'000'000'000ull)
+                std::snprintf(buf, bufSize, "%.2f B", static_cast<double>(count) / 1.0e9);
+            else if (count >= 1'000'000ull)
+                std::snprintf(buf, bufSize, "%.2f M", static_cast<double>(count) / 1.0e6);
+            else if (count >= 1'000ull)
+                std::snprintf(buf, bufSize, "%.2f K", static_cast<double>(count) / 1.0e3);
+            else
+                std::snprintf(buf, bufSize, "%llu", static_cast<unsigned long long>(count));
+        }
+
+        bool drawEditorTestWindow(EditorCamera& camera, ICameraController* controller, Scene* scene, Gizmo& gizmo, GizmoKeyScheme& keyScheme, CameraControllerType& controllerType, VisualizationMask& visualizationMask)
+        {
+            bool visualizationMaskChanged = false;
             // 和 position 一样每帧都从相机当前状态反算, 不缓存——飞行相机转动视角时这里
             // 也要跟着刷新, 不然只有 position 实时、yaw/pitch/FOV 卡在上次窗口自己改过的值。
             float3 forward = camera.getForward();
@@ -99,6 +129,70 @@ namespace hyp::ed
 
             if (ImGui::Begin("[Test] Camera & Viewport"))
             {
+                const float framerate = ImGui::GetIO().Framerate;
+                ImGui::Text("FPS: %.1f (%.2f ms)", framerate, 1000.0f / framerate);
+                uint64_t totalTriangles = 0;
+                uint64_t vgTriangles = 0;
+                computeSceneTriangleStats(scene, totalTriangles, vgTriangles);
+                char totalTriBuf[32];
+                char vgTriBuf[32];
+                formatTriangleCount(totalTriangles, totalTriBuf, sizeof(totalTriBuf));
+                formatTriangleCount(vgTriangles, vgTriBuf, sizeof(vgTriBuf));
+                ImGui::Text("Triangles: %s (VG: %s)", totalTriBuf, vgTriBuf);
+                ImGui::Separator();
+
+                bool disableCursorCapture = !IsCursorCaptureEnabled();
+                if (ImGui::Checkbox("Disable Cursor Capture (Remote Desktop)", &disableCursorCapture))
+                {
+                    SetCursorCaptureEnabled(!disableCursorCapture);
+                    if (disableCursorCapture)
+                        SetCursorCaptured(Context::get().getInputSystem().getWindow(), false);
+                }
+
+                ImGui::TextUnformatted("Camera Controller");
+                ImGui::SameLine();
+                EnumCombo("##CameraController", &controllerType);
+
+                if (controller)
+                {
+                    float moveSpeed = controller->getMoveSpeed();
+                    if (ImGui::DragFloat("Move Speed", &moveSpeed, 1.0f, kMoveSpeedUiMin, kMoveSpeedUiMax, "%.3f", ImGuiSliderFlags_Logarithmic))
+                        controller->setMoveSpeed(moveSpeed);
+                }
+
+                static const char* kGizmoModeNames[] = { "Translate", "Rotate", "Scale" };
+                int gizmoMode = static_cast<int>(gizmo.getMode());
+                if (ImGui::Combo("Gizmo Mode", &gizmoMode, kGizmoModeNames, IM_ARRAYSIZE(kGizmoModeNames)))
+                    gizmo.setMode(static_cast<GizmoMode>(gizmoMode));
+
+                static const char* kGizmoSpaceNames[] = { "World", "Local", "Globe" };
+                int gizmoSpace = static_cast<int>(gizmo.getSpace());
+                if (ImGui::Combo("Gizmo Space", &gizmoSpace, kGizmoSpaceNames, IM_ARRAYSIZE(kGizmoSpaceNames)))
+                    gizmo.setSpace(static_cast<GizmoSpace>(gizmoSpace));
+
+                if (gizmo.getSpace() == GizmoSpace::Globe)
+                {
+                    GeoCoordSystem globe = gizmo.getGeoCoordSystem();
+                    bool changed = false;
+                    changed |= ImGui::DragScalar("Globe Semi-Major Axis", ImGuiDataType_Double, &globe.ellipsoid.semiMajorAxis, 1.0f, nullptr, nullptr, "%.3f");
+                    changed |= ImGui::DragScalar("Globe Flattening", ImGuiDataType_Double, &globe.ellipsoid.flattening, 1.0e-6f, nullptr, nullptr, "%.9f");
+                    changed |= ImGui::DragScalarN("Globe Origin", ImGuiDataType_Double, &globe.origin.x, 3, 1.0f, nullptr, nullptr, "%.3f");
+                    changed |= ImGui::DragFloat4("Globe Rotation (w x y z)", &globe.rotation.w, 0.01f);
+                    changed |= ImGui::DragFloat("Globe Scale", &globe.scale, 0.001f, 1.0e-6f, 1.0e6f, "%.3f");
+                    if (changed)
+                    {
+                        globe.rotation = glm::normalize(globe.rotation);
+                        if (globe.isValid())
+                            gizmo.setGeoCoordSystem(globe);
+                    }
+                }
+
+                static const char* kGizmoKeySchemeNames[] = { "W / E / R", "G / R / S" };
+                int gizmoKeyScheme = static_cast<int>(keyScheme);
+                if (ImGui::Combo("Gizmo Keys", &gizmoKeyScheme, kGizmoKeySchemeNames, IM_ARRAYSIZE(kGizmoKeySchemeNames)))
+                    keyScheme = static_cast<GizmoKeyScheme>(gizmoKeyScheme);
+                ImGui::Separator();
+
                 double3 position = camera.getPosition();
                 bool changed = false;
                 changed |= ImGui::InputDouble("Position X", &position.x);
@@ -120,6 +214,24 @@ namespace hyp::ed
                     camera.setOrientation(forward, float3(0.0f, 0.0f, 1.0f));
                     camera.setPosition(position);
                     camera.setPerspective(fov, camera.getNearPlane(), camera.getFarPlane());
+                }
+
+                if (ImGui::CollapsingHeader("Exposure Compensation Curve (Test)"))
+                {
+                    ImGui::TextDisabled("Scene EV100 -> additional exposure compensation (EV)");
+                    PostProcessSettings postProcessSettings = camera.getPostProcessSettings();
+                    ExposureSettings& exposure = postProcessSettings.exposure;
+                    bool postProcessChanged = ImGui::Checkbox(
+                        "Enable curve compensation", &exposure.useExposureCompensationCurve);
+                    InterpCurveEditorOptions curveOptions;
+                    curveOptions.inputMin = exposure.histogramMinEV100;
+                    curveOptions.inputMax = exposure.histogramMaxEV100;
+                    curveOptions.outputMin = -4.0f;
+                    curveOptions.outputMax = 4.0f;
+                    postProcessChanged |= InterpCurveEditor(
+                        "Exposure Compensation", exposure.exposureCompensationCurve, curveOptions);
+                    if (postProcessChanged)
+                        camera.setPostProcessSettings(postProcessSettings);
                 }
 
                 ImGui::Separator();
@@ -149,7 +261,7 @@ namespace hyp::ed
                         "None", "Geometry Normal", "Albedo", "Normal", "Emissive", "Card Weights", "Direct Lighting", "Indirect Lighting", "Final Lighting",
                         "Atlas Albedo", "Atlas Normal", "Atlas Depth", "Atlas Direct Lighting", "Atlas Indirect Lighting", "Atlas Final Lighting",
                         "Screen Trace Hit State", "Screen Trace Radiance", "Screen Probe Placement", "Screen Probe Radiance", "Screen Probe Irradiance",
-                        "Screen Probe BRDF PDF"
+                        "Screen Probe BRDF PDF", "Virtual Geometry Meshlet", "Virtual Geometry Triangle", "Virtual Geometry LOD Error"
                     };
                     int sceneVisualizeMode = static_cast<int>(scene->getSceneVisualizeMode());
                     if (ImGui::Combo("Visualize", &sceneVisualizeMode, kSceneVisualizeModeNames, IM_ARRAYSIZE(kSceneVisualizeModeNames)))
@@ -165,24 +277,108 @@ namespace hyp::ed
                     if (ImGui::Checkbox("Disable Screen Trace", &disableScreenTrace))
                         scene->setDisableScreenTrace(disableScreenTrace);
                 }
+
+                ImGui::Separator();
+                if (ImGui::CollapsingHeader("Component Visualization"))
+                {
+                    if (ImGui::Button("All"))
+                    {
+                        visualizationMask.set();
+                        visualizationMaskChanged = true;
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("None"))
+                    {
+                        visualizationMask.reset();
+                        visualizationMaskChanged = true;
+                    }
+
+                    const std::span<Class* const> classes = ComponentVisualizerRegistry::get().getRegisteredClasses();
+                    for (size_t i = 0; i < classes.size(); ++i)
+                    {
+                        bool shown = visualizationMask.test(i);
+                        if (ImGui::Checkbox(classes[i]->getDisplayName().toCString(), &shown))
+                        {
+                            visualizationMask.set(i, shown);
+                            visualizationMaskChanged = true;
+                        }
+                    }
+                }
             }
             ImGui::End();
+            return visualizationMaskChanged;
         }
         // ==== TEST WINDOW END ====
+
+        std::unique_ptr<ICameraController> makeController(CameraControllerType type)
+        {
+            switch (type)
+            {
+            case CameraControllerType::Globe:
+                return std::make_unique<GlobeCameraController>();
+            case CameraControllerType::Orbit:
+                return std::make_unique<OrbitCameraController>();
+            case CameraControllerType::Fly:
+            default:
+                return std::make_unique<FlyCameraController>();
+            }
+        }
+
+        // 按下到松开期间鼠标累计移动量不超过这个值才算点击并发起拾取, 超过则视为拖拽(旋转/平移相机)
+        static constexpr float kPickDragThresholdPixels = 4.0f;
+        // 细线/小物体在屏幕上覆盖的像素太少, 精确点到很难, 所以认点击点周围这个半径内离点击点最近的命中
+        static constexpr int32_t kPickToleranceRadiusPixels = 4;
+        // 拖放资产决定落到哪个物体上, 半径比点击拾取小, 避免材质/动画落到旁边的物体上
+        static constexpr int32_t kDropPickToleranceRadiusPixels = 2;
     }
 
-    SceneViewport::SceneViewport(HString renderTargetName) :
-        mController(std::make_unique<FlyCameraController>())
+    SceneViewport::SceneViewport(HString renderTargetName, CameraControllerType controllerType) :
+        mController(makeController(controllerType)),
+        mControllerType(controllerType)
     {
         mRenderTarget = createObject<RenderTarget>(nullptr);
+        mRenderTargetRoot = std::make_unique<GCScopeRoot>(GarbageCollector::get(), mRenderTarget);
         mRenderTarget->setName(renderTargetName);
         mRenderTarget->setFormat(PixelFormat::RGBA8_UNORM);
         mRenderTarget->setSize(mExtent.x, mExtent.y);
 
-        mCamera.setRenderTarget(mRenderTarget.get(), mCapacityExtent);
+        mCamera.setRenderTarget(mRenderTarget, mCapacityExtent);
         mCamera.setPosition(double3(0.0, -4.0, 1.5));
         mCamera.setOrientation(float3(0.0f, 1.0f, 0.0f), float3(0.0f, 0.0f, 1.0f));
         mCamera.setPerspective(90.0f, 0.01f, 0.0f);
+
+        mVisualizationSelection.set();
+        if (std::optional<uint8_t> meshColliderIndex = ComponentVisualizerRegistry::get().getVisualizerIndex(MeshCollider::staticClass()))
+            mVisualizationSelection.reset(*meshColliderIndex);
+    }
+
+    SceneViewport::~SceneViewport()
+    {
+        mPickLifetime.reset();
+        releaseGameCursor();
+    }
+
+    void SceneViewport::releaseGameCursor()
+    {
+        if (!mGameCursorCaptured)
+            return;
+
+        SetCursorCaptured(Context::get().getInputSystem().getWindow(), false);
+        mGameCursorCaptured = false;
+    }
+
+    void SceneViewport::setVisualizationActive(bool active)
+    {
+        if (mVisualizationActive == active)
+            return;
+
+        mVisualizationActive = active;
+        applyVisualizationMask();
+    }
+
+    void SceneViewport::applyVisualizationMask()
+    {
+        mCamera.setVisualizationMask(mVisualizationActive ? mVisualizationSelection : VisualizationMask());
     }
 
     void SceneViewport::resize(uint32_t width, uint32_t height)
@@ -213,7 +409,7 @@ namespace hyp::ed
         // 摘除旧 ImGui 描述符要先入队, 再丢弃旧 RenderTarget——具体原因见 reset() 和
         // mRetiringRenderTargets 的注释。
         Context::get().getRenderFrontend().enqueueLambda(
-            [textureHandle = &mTextureHandle](FrameContext&)
+            [textureHandle = mTextureHandle](FrameContext&)
             {
                 textureHandle->reset();
             }
@@ -223,30 +419,198 @@ namespace hyp::ed
         // 换一张新的——旧对象连同一个倒计时放进 mRetiringRenderTargets, 按自己的节奏
         // 再活几帧才真正释放引用, 见该成员的类声明注释。
         HString renderTargetName = mRenderTarget->getName();
-        mRetiringRenderTargets.emplace_back(std::move(mRenderTarget), kRetireFrameCount);
+        mRetiringRenderTargets.emplace_back(std::move(mRenderTargetRoot), kRetireFrameCount);
 
         mRenderTarget = createObject<RenderTarget>(nullptr);
+        mRenderTargetRoot = std::make_unique<GCScopeRoot>(GarbageCollector::get(), mRenderTarget);
         mRenderTarget->setName(renderTargetName);
         mRenderTarget->setFormat(PixelFormat::RGBA8_UNORM);
         mRenderTarget->setSize(mCapacityExtent.x, mCapacityExtent.y);
 
         TextureProxyHandle proxyHandle = mRenderTarget->getOrCreateTextureProxy();
         Context::get().getRenderFrontend().enqueueLambda(
-            [proxyHandle, textureHandle = &mTextureHandle](FrameContext& context)
+            [proxyHandle, textureHandle = mTextureHandle](FrameContext& context)
             {
                 TextureProxy* proxy = context.getProxyManager().getProxy(proxyHandle);
                 textureHandle->update(proxy->getTextureView());
             }
         );
 
-        mCamera.setRenderTarget(mRenderTarget.get(), mCapacityExtent);
+        mCamera.setRenderTarget(mRenderTarget, mCapacityExtent);
         mCamera.setViewportExtent(mExtent);
     }
 
     void SceneViewport::detachCamera()
     {
+        mPickLifetime.reset();
+        if (mGizmoDragActive || mGizmo.isModalActive())
+        {
+            mGizmoDragCallbacks.cancel();
+            if (mGizmoDragActive)
+                mGizmo.endDrag();
+            if (mGizmo.isModalActive())
+                mGizmo.endModal();
+            mGizmoDragActive = false;
+        }
+        releaseGameCursor();
         mCamera.attachToScene(nullptr);
         mAttachedScene = nullptr;
+    }
+
+    void SceneViewport::updateGizmoPass()
+    {
+        if (!mAttachedScene)
+            return;
+
+        std::shared_ptr<const std::vector<GizmoSolid>> solids;
+        if (std::optional<GizmoContext> context = makeGizmoContext())
+            solids = std::make_shared<const std::vector<GizmoSolid>>(mGizmo.build(*context));
+
+        CustomVisualizationPass pass;
+        if (!mOutlineOwners.empty() || (solids && !solids->empty()))
+        {
+            auto owners = std::make_shared<const std::unordered_set<Guid>>(mOutlineOwners);
+            pass = [solids, owners](rg::RenderGraph& graph, RendererContext& renderer, const hyp::SceneView& view, const SceneProxy& scene, const RenderData& data)
+            {
+                SelectionOutlinePass::addToRenderGraph(graph, renderer, scene, view, data, *owners);
+                if (solids && !solids->empty())
+                    GizmoPass::addToRenderGraph(graph, renderer, view.getViewId(), view.getViewport(), *solids);
+            };
+        }
+
+        if (!pass && !mGizmoPassPublished)
+            return;
+
+        mGizmoPassPublished = static_cast<bool>(pass);
+        Context::get().getRenderFrontend().enqueueLambda(
+            [proxyHandle = mCamera.getProxyHandle(), pass = std::move(pass)](FrameContext& frameContext) mutable
+            {
+                frameContext.getProxyManager().getProxy(proxyHandle)->setCustomVisualizationPass(std::move(pass));
+            }
+        );
+    }
+
+    std::optional<GizmoContext> SceneViewport::makeGizmoContext() const
+    {
+        if (!mAttachedScene || !mGizmoTransform)
+            return std::nullopt;
+
+        return GizmoContext{
+            mGizmoTransform->first,
+            mGizmoTransform->second,
+            mCamera.getViewMatrix(),
+            mCamera.getProjectionMatrix(),
+            mExtent
+        };
+    }
+
+    void SceneViewport::beginGizmoModal(const GizmoContext& context, float2 pixel)
+    {
+        if (!mGizmoDragCallbacks.begin || !mGizmo.beginModal(context, pixel))
+            return;
+
+        if (!mGizmoDragCallbacks.begin(mGizmo.getMode(), mGizmo.getSpace() == GizmoSpace::Globe ? &mGizmo.getGeoCoordSystem() : nullptr))
+        {
+            mGizmo.endModal();
+            return;
+        }
+
+        if (std::optional<GizmoDelta> delta = mGizmo.updateModal(context, pixel))
+            mGizmoDragCallbacks.update(*delta);
+    }
+
+    void SceneViewport::updateGizmoModal(const ViewportInput& input, const std::optional<GizmoContext>& context, float2 pixel, bool windowFocused)
+    {
+        if (!context || !windowFocused || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || input.mousePressed[1])
+        {
+            mGizmoDragCallbacks.cancel();
+            mGizmo.endModal();
+            return;
+        }
+
+        const ImGuiIO& io = ImGui::GetIO();
+        if (!io.KeyCtrl)
+        {
+            static constexpr std::pair<ImGuiKey, char> kCharKeys[] = {
+                { ImGuiKey_0, '0' }, { ImGuiKey_1, '1' }, { ImGuiKey_2, '2' }, { ImGuiKey_3, '3' }, { ImGuiKey_4, '4' },
+                { ImGuiKey_5, '5' }, { ImGuiKey_6, '6' }, { ImGuiKey_7, '7' }, { ImGuiKey_8, '8' }, { ImGuiKey_9, '9' },
+                { ImGuiKey_Keypad0, '0' }, { ImGuiKey_Keypad1, '1' }, { ImGuiKey_Keypad2, '2' }, { ImGuiKey_Keypad3, '3' }, { ImGuiKey_Keypad4, '4' },
+                { ImGuiKey_Keypad5, '5' }, { ImGuiKey_Keypad6, '6' }, { ImGuiKey_Keypad7, '7' }, { ImGuiKey_Keypad8, '8' }, { ImGuiKey_Keypad9, '9' },
+                { ImGuiKey_Period, '.' }, { ImGuiKey_KeypadDecimal, '.' },
+                { ImGuiKey_Minus, '-' }, { ImGuiKey_KeypadSubtract, '-' }
+            };
+            for (const auto& [key, character] : kCharKeys)
+            {
+                if (ImGui::IsKeyPressed(key, false))
+                    mGizmo.typeModalChar(character);
+            }
+
+            if (ImGui::IsKeyPressed(ImGuiKey_Backspace))
+                mGizmo.eraseModalChar();
+
+            if (ImGui::IsKeyPressed(ImGuiKey_X, false))
+                mGizmo.toggleModalAxis(0, io.KeyShift);
+            else if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
+                mGizmo.toggleModalAxis(1, io.KeyShift);
+            else if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
+                mGizmo.toggleModalAxis(2, io.KeyShift);
+        }
+
+        if (std::optional<GizmoDelta> delta = mGizmo.updateModal(*context, pixel))
+            mGizmoDragCallbacks.update(*delta);
+
+        if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) || input.mousePressed[0])
+        {
+            mGizmoDragCallbacks.end();
+            mGizmo.endModal();
+        }
+    }
+
+    void SceneViewport::drawGizmoModalOverlay(const std::optional<GizmoContext>& context, float2 pixel, ImVec2 viewportMin) const
+    {
+        constexpr float kPadding = 6.0f;
+        constexpr float kMargin = 10.0f;
+        constexpr float kLineThickness = 1.5f;
+        constexpr float kDashLength = 6.0f;
+        constexpr float kGapLength = 4.0f;
+
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        if (context)
+        {
+            for (const GizmoOverlayLine& line : mGizmo.buildModalOverlay(*context, pixel))
+            {
+                const ImVec2 start(viewportMin.x + line.start.x, viewportMin.y + line.start.y);
+                const ImVec2 end(viewportMin.x + line.end.x, viewportMin.y + line.end.y);
+                const ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(line.color.x, line.color.y, line.color.z, line.color.w));
+                if (!line.dashed)
+                {
+                    drawList->AddLine(start, end, color, kLineThickness);
+                    continue;
+                }
+
+                const float length = std::sqrt((end.x - start.x) * (end.x - start.x) + (end.y - start.y) * (end.y - start.y));
+                if (length < 1e-3f)
+                    continue;
+
+                const ImVec2 unit((end.x - start.x) / length, (end.y - start.y) / length);
+                for (float offset = 0.0f; offset < length; offset += kDashLength + kGapLength)
+                {
+                    const float dashEnd = std::min(offset + kDashLength, length);
+                    drawList->AddLine(
+                        ImVec2(start.x + unit.x * offset, start.y + unit.y * offset),
+                        ImVec2(start.x + unit.x * dashEnd, start.y + unit.y * dashEnd),
+                        color, kLineThickness
+                    );
+                }
+            }
+        }
+
+        std::string text = mGizmo.getModalDescription();
+        ImVec2 textSize = ImGui::CalcTextSize(text.c_str());
+        ImVec2 textMin(viewportMin.x + kMargin + kPadding, viewportMin.y + static_cast<float>(mExtent.y) - kMargin - kPadding - textSize.y);
+
+        drawList->AddRectFilled(ImVec2(textMin.x - kPadding, textMin.y - kPadding), ImVec2(textMin.x + textSize.x + kPadding, textMin.y + textSize.y + kPadding), IM_COL32(0, 0, 0, 160), 3.0f);
+        drawList->AddText(textMin, IM_COL32(255, 255, 255, 255), text.c_str());
     }
 
     void SceneViewport::draw(Scene* scene, ImVec2 availSize, float deltaTime)
@@ -272,11 +636,12 @@ namespace hyp::ed
         Scene* desiredAttachedScene = (playing && hasDefaultCamera) ? nullptr : scene;
         if (desiredAttachedScene != mAttachedScene)
         {
+            mPickLifetime.reset();
             mCamera.attachToScene(desiredAttachedScene);
             mAttachedScene = desiredAttachedScene;
         }
 
-        ImTextureID textureId = mTextureHandle.get();
+        ImTextureID textureId = mTextureHandle->get();
         if (textureId)
         {
             // 容量纹理可能比这次实际请求的可见尺寸大——只显示左上角 mExtent 对应的那一块,
@@ -298,8 +663,31 @@ namespace hyp::ed
         // 这一帧的 item rect 只在这里(以及下面读它的这一行)有效——接下来的
         // drawEditorTestWindow() 等调用会改变"上一个 item"是谁。
         ImVec2 itemMin = ImGui::GetItemRectMin();
+        const ImVec2 itemMax = ImGui::GetItemRectMax();
 
-        ViewportInput input = gatherInput(hovered);
+        if (mAssetDropHandler.accepts && mAssetDropHandler.drop &&
+            ImGui::BeginDragDropTargetCustom(ImRect(itemMin, itemMax), ImGui::GetID("##SceneViewportAssetDrop")))
+        {
+            // 先偷看 payload 判断类型, 类型不对就不画高亮框也不接收, 见 ImGuiAssetCombo 里同样的做法
+            const ImGuiPayload* peek = ImGui::AcceptDragDropPayload(kAssetDragDropType, ImGuiDragDropFlags_AcceptPeekOnly);
+            if (peek && mAssetDropHandler.accepts(static_cast<const AssetDragDropPayload*>(peek->Data)->rootClass))
+            {
+                if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetDragDropType))
+                {
+                    const AssetDragDropPayload dropped = *static_cast<const AssetDragDropPayload*>(payload->Data);
+                    const ImVec2 mouse = ImGui::GetMousePos();
+                    const int2 localPixelPos(int32_t(mouse.x - itemMin.x), int32_t(mouse.y - itemMin.y));
+                    requestPick(localPixelPos, kDropPickToleranceRadiusPixels,
+                        [drop = mAssetDropHandler.drop, guid = dropped.guid, rootClass = dropped.rootClass](PickResult pick)
+                        {
+                            drop(guid, rootClass, pick);
+                        });
+                }
+            }
+            ImGui::EndDragDropTarget();
+        }
+
+        ViewportInput input = gatherInput(hovered, itemMin);
 
         // 右键/中键按下不会让 ImGui 切换焦点窗口, 不主动聚焦的话别的窗口里的文本框会继续接收按键
         if (hovered && (input.mousePressed[1] || input.mousePressed[2]))
@@ -307,14 +695,101 @@ namespace hyp::ed
 
         const bool gameOwnsViewport = playing && hasDefaultCamera;
         const bool anyMouseDown = input.mouseDown[0] || input.mouseDown[1] || input.mouseDown[2];
-        if (gameOwnsViewport && hovered && (input.mousePressed[0] || input.mousePressed[1] || input.mousePressed[2]))
-            mGameMouseCaptured = true;
-        if (!gameOwnsViewport || !anyMouseDown)
-            mGameMouseCaptured = false;
+        const bool gameJustTookViewport = gameOwnsViewport && !mGameOwnedViewport;
+        mGameOwnedViewport = gameOwnsViewport;
+        if (mGameCursorCaptured)
+        {
+            if (!gameOwnsViewport || ImGui::GetIO().AppFocusLost || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+                releaseGameCursor();
+        }
+        else if (gameJustTookViewport || (gameOwnsViewport && hovered && (input.mousePressed[0] || input.mousePressed[1] || input.mousePressed[2])))
+        {
+            SetCursorCaptured(Context::get().getInputSystem().getWindow(), true);
+            mGameCursorCaptured = true;
+        }
         ImGuiFrontend::setGameInputActive(
-            gameOwnsViewport && (hovered || mGameMouseCaptured),
-            gameOwnsViewport && ImGui::IsWindowFocused()
+            gameOwnsViewport && mGameCursorCaptured,
+            gameOwnsViewport && (mGameCursorCaptured || ImGui::IsWindowFocused()),
+            gameOwnsViewport
         );
+
+        ImVec2 mouseLocal = ImGui::GetMousePos();
+        float2 gizmoPixel(mouseLocal.x - itemMin.x, mouseLocal.y - itemMin.y);
+        std::optional<GizmoContext> gizmoContext = makeGizmoContext();
+        const ImGuiIO& io = ImGui::GetIO();
+        const bool windowFocused = ImGui::IsWindowFocused();
+        const bool modalWasActive = mGizmo.isModalActive();
+        if (modalWasActive)
+            updateGizmoModal(input, gizmoContext, gizmoPixel, windowFocused);
+
+        if (!mGizmoButtonCaptured && !modalWasActive)
+        {
+            GizmoHandle gizmoHandle = GizmoHandle::None;
+            if (gizmoContext && hovered && !input.mouseDown[1] && !input.mouseDown[2])
+                gizmoHandle = mGizmo.hitTest(*gizmoContext, gizmoPixel);
+            mGizmo.setHighlightedHandle(gizmoHandle);
+
+            if (hovered && input.mousePressed[0] && gizmoHandle != GizmoHandle::None)
+            {
+                mGizmoButtonCaptured = true;
+                if (gizmoContext && mGizmoDragCallbacks.begin && mGizmo.beginDrag(*gizmoContext, gizmoHandle, gizmoPixel))
+                {
+                    if (mGizmoDragCallbacks.begin(mGizmo.getMode(), mGizmo.getSpace() == GizmoSpace::Globe ? &mGizmo.getGeoCoordSystem() : nullptr))
+                        mGizmoDragActive = true;
+                    else
+                        mGizmo.endDrag();
+                }
+            }
+        }
+        else
+        {
+            if (mGizmoDragActive && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+            {
+                mGizmoDragCallbacks.cancel();
+                mGizmo.endDrag();
+                mGizmoDragActive = false;
+            }
+            else if (mGizmoDragActive && gizmoContext)
+            {
+                if (std::optional<GizmoDelta> delta = mGizmo.updateDrag(*gizmoContext, gizmoPixel))
+                    mGizmoDragCallbacks.update(*delta);
+            }
+
+            if (!input.mouseDown[0])
+            {
+                if (mGizmoDragActive)
+                {
+                    mGizmoDragCallbacks.end();
+                    mGizmo.endDrag();
+                    mGizmoDragActive = false;
+                }
+                mGizmoButtonCaptured = false;
+            }
+        }
+
+        if (!modalWasActive && !gameOwnsViewport && !anyMouseDown && !mGizmoButtonCaptured && windowFocused &&
+            !io.WantTextInput && !io.KeyCtrl && !io.KeyShift && !io.KeyAlt)
+        {
+            const bool grs = mGizmoKeyScheme == GizmoKeyScheme::GRS;
+            std::optional<GizmoMode> requestedMode;
+            if (ImGui::IsKeyPressed(grs ? ImGuiKey_G : ImGuiKey_W, false))
+                requestedMode = GizmoMode::Translate;
+            else if (ImGui::IsKeyPressed(grs ? ImGuiKey_R : ImGuiKey_E, false))
+                requestedMode = GizmoMode::Rotate;
+            else if (ImGui::IsKeyPressed(grs ? ImGuiKey_S : ImGuiKey_R, false))
+                requestedMode = GizmoMode::Scale;
+
+            if (requestedMode && *requestedMode != mGizmo.getMode())
+                mGizmo.setMode(*requestedMode);
+            else if (requestedMode && hovered && gizmoContext)
+                beginGizmoModal(*gizmoContext, gizmoPixel);
+        }
+
+        if (mGizmo.isModalActive())
+            drawGizmoModalOverlay(gizmoContext, gizmoPixel, itemMin);
+
+        if (mGizmoDragActive || mGizmo.isModalActive() || mGizmo.getHighlightedHandle() != GizmoHandle::None)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
 
         // 点击拾取——不能用"按下/松开两次 ImGui::GetMousePos() 的绝对坐标差"判断有没有拖拽:
         // FlyCameraController 只要按下左键就会立刻 SetCursorCaptured() 切进 GLFW 的
@@ -324,7 +799,7 @@ namespace hyp::ed
         // FlyCameraController 自己判断有没有在转向用的也是这个)。点击坐标同理改用按下瞬间的
         // 绝对坐标(这一帧 SetCursorCaptured() 还没被 controller 调用过, 真实有效), 不用松开
         // 瞬间的坐标。
-        if (hovered && input.mousePressed[0])
+        if (hovered && input.mousePressed[0] && !mGizmoButtonCaptured && !modalWasActive)
         {
             mPickButtonCaptured = true;
             mPickMouseDownPos = ImGui::GetMousePos();
@@ -342,7 +817,14 @@ namespace hyp::ed
                         int32_t(mPickMouseDownPos.x - itemMin.x),
                         int32_t(mPickMouseDownPos.y - itemMin.y)
                     );
-                    requestPick(localPixelPos);
+                    const ImGuiIO& pickIo = ImGui::GetIO();
+                    requestPick(localPixelPos, kPickToleranceRadiusPixels,
+                        [callback = mPickCallback, shift = pickIo.KeyShift, ctrl = pickIo.KeyCtrl](PickResult result)
+                        {
+                            result.shift = shift;
+                            result.ctrl = ctrl;
+                            callback(std::move(result));
+                        });
                 }
             }
         }
@@ -351,10 +833,40 @@ namespace hyp::ed
         // 飞行控制器没有意义, 也会跟 gameplay 自己的输入处理抢 WASD/鼠标——直接不 tick。
         if (mController && mAttachedScene)
         {
-            mController->tick(mCamera, input, deltaTime);
+            ViewportInput controllerInput = input;
+            if (mGizmoButtonCaptured)
+            {
+                controllerInput.mousePressed[0] = false;
+                controllerInput.mouseDown[0] = false;
+            }
+            if (modalWasActive || mGizmo.isModalActive())
+            {
+                controllerInput.mousePressed[0] = controllerInput.mousePressed[1] = false;
+                controllerInput.mouseDown[0] = controllerInput.mouseDown[1] = false;
+            }
+            mController->tick(mCamera, *mAttachedScene, controllerInput, deltaTime);
         }
 
-        drawEditorTestWindow(mCamera, scene); // TEST WINDOW: 见文件顶部同名函数, 删除时一并去掉
+        const CameraControllerType previousControllerType = mControllerType;
+        if (drawEditorTestWindow(mCamera, mController.get(), scene, mGizmo, mGizmoKeyScheme, mControllerType, mVisualizationSelection)) // TEST WINDOW: 见文件顶部同名函数, 删除时一并去掉
+            applyVisualizationMask();
+        if (mControllerType != previousControllerType)
+            mController = makeController(mControllerType);
+
+        updateGizmoPass();
+    }
+
+    void SceneViewport::focusBounds(const Sphered& bounds)
+    {
+        constexpr double kMinFocusRadius = 0.5;
+        const double radius = std::max(bounds.getRadius(), kMinFocusRadius);
+        const double aspect = static_cast<double>(mExtent.x) / static_cast<double>(std::max(mExtent.y, 1u));
+        const double tanHalfFovX = std::tan(glm::radians(static_cast<double>(mCamera.getFov())) * 0.5);
+        const double halfFov = std::atan(std::min(tanHalfFovX, tanHalfFovX / aspect));
+        const double distance = radius / std::sin(halfFov);
+
+        if (mController)
+            mController->focusOn(mCamera, bounds.getCenter(), distance);
     }
 
     bool SceneViewport::updateDefaultCameras(Scene* scene, bool playing)
@@ -375,7 +887,7 @@ namespace hyp::ed
             targetExtent = mExtent;
         }
 
-        for (const TRef<Entity>& entity : scene->getEntities())
+        for (Entity* const& entity : scene->getEntities())
         {
             for (Camera* camera : entity->getComponents<Camera>())
             {
@@ -414,12 +926,16 @@ namespace hyp::ed
         return hasDefaultCamera;
     }
 
-    ViewportInput SceneViewport::gatherInput(bool hovered) const
+    ViewportInput SceneViewport::gatherInput(bool hovered, ImVec2 viewportMin) const
     {
         ViewportInput input;
         input.hovered = hovered;
 
         ImGuiIO& io = ImGui::GetIO();
+        input.cursorX = io.MousePos.x - viewportMin.x;
+        input.cursorY = io.MousePos.y - viewportMin.y;
+        input.viewportWidth = static_cast<float>(mExtent.x);
+        input.viewportHeight = static_cast<float>(mExtent.y);
         input.mouseDeltaX = io.MouseDelta.x;
         input.mouseDeltaY = io.MouseDelta.y;
         input.scrollY = io.MouseWheel;
@@ -436,134 +952,92 @@ namespace hyp::ed
         // 捕获状态, GLFW 的 GLFW_CURSOR_DISABLED 模式会让光标位置变成无边界的虚拟坐标,
         // ImGui::IsItemHovered() 在飞行过程中几乎立刻就会判定成 false(鼠标一动就可能报出
         // 视口范围外的坐标), 如果这里还按 hovered 过滤, 正在飞行时移动反而会被意外掐断。
-        input.moveForward = ImGui::IsKeyDown(ImGuiKey_W);
-        input.moveBackward = ImGui::IsKeyDown(ImGuiKey_S);
-        input.moveLeft = ImGui::IsKeyDown(ImGuiKey_A);
-        input.moveRight = ImGui::IsKeyDown(ImGuiKey_D);
+        input.moveForward = ImGui::IsKeyDown(ImGuiKey_W) || ImGui::IsKeyDown(ImGuiKey_UpArrow);
+        input.moveBackward = ImGui::IsKeyDown(ImGuiKey_S) || ImGui::IsKeyDown(ImGuiKey_DownArrow);
+        input.moveLeft = ImGui::IsKeyDown(ImGuiKey_A) || ImGui::IsKeyDown(ImGuiKey_LeftArrow);
+        input.moveRight = ImGui::IsKeyDown(ImGuiKey_D) || ImGui::IsKeyDown(ImGuiKey_RightArrow);
         input.moveUp = ImGui::IsKeyDown(ImGuiKey_E);
         input.moveDown = ImGui::IsKeyDown(ImGuiKey_Q);
 
         return input;
     }
 
-    void SceneViewport::requestPick(int2 localPixelPos)
+    void SceneViewport::requestPick(int2 localPixelPos, int32_t radius, std::function<void(PickResult)> callback)
     {
-        if (!mPickCallback || !mAttachedScene)
+        if (!callback || !mAttachedScene)
             return;
 
-        // 候选收集不用整个相机视锥, 用点击点周围一个小窗口对应的"点击视锥"——跟 PickPass 回读
-        // 阶段用的是同一个容差半径(kPickToleranceRadiusPixels, 见 PickPass.h), 候选只需要覆盖
-        // 这个小窗口, 不需要覆盖整个相机视锥。矩阵合成方式(proj * view)跟 SceneView.cpp:68 的
-        // mFrustum 构造一致, 只是 proj 换成了 makePickProjection() 算出来的偏心版本, 不是另起
-        // 一套约定。
-        float4x4 pickProjection = makePickProjection(mCamera.getProjectionMatrix(), mExtent, localPixelPos, kPickToleranceRadiusPixels);
-        Frustumd frustum(double4x4(pickProjection) * mCamera.getViewMatrix());
-
-        std::vector<PickCandidate> candidates;
-        // pickId 是这次请求专属的临时数据, 不追求跨帧稳定——resolve 完(或者判定为过期)就整个
-        // 丢弃, 见 Document/GPU_Pick_System_Design.md 第 1 节
-        std::unordered_map<uint32_t, std::pair<Guid, uint32_t>> resolveTable;
-        uint32_t nextPickId = 1; // 0 保留给"没点中任何东西"
-
-        for (const TRef<Entity>& entity : mAttachedScene->getEntities())
-        {
-            for (QuadRenderer* quadRenderer : entity->getComponents<QuadRenderer>())
-            {
-                QuadRenderProxyHandle quadProxyHandle = quadRenderer->getProxyHandle();
-                if (!quadProxyHandle.isValid() || !frustum.contains(quadRenderer->computeWorldBoundingBox()))
-                    continue;
-
-                uint32_t pickId = nextPickId++;
-                candidates.push_back(PickCandidate{ MeshRenderProxyHandle(), quadProxyHandle, 0, pickId });
-                resolveTable.emplace(pickId, std::make_pair(quadRenderer->getGuid(), 0u));
-            }
-
-            for (MeshRenderer* meshRenderer : entity->getComponents<MeshRenderer>())
-            {
-                MeshRenderProxyHandle proxyHandle = meshRenderer->getProxyHandle();
-                if (!proxyHandle.isValid())
-                    continue;
-
-                if (!frustum.contains(meshRenderer->computeWorldBoundingBox()))
-                    continue;
-
-                uint32_t submeshCount = meshRenderer->getSubmeshCount();
-                Guid componentGuid = meshRenderer->getGuid();
-                for (uint32_t subIndex = 0; subIndex < submeshCount; ++subIndex)
-                {
-                    uint32_t pickId = nextPickId++;
-                    candidates.push_back(PickCandidate{ proxyHandle, QuadRenderProxyHandle(), subIndex, pickId });
-                    resolveTable.emplace(pickId, std::make_pair(componentGuid, subIndex));
-                }
-            }
-        }
-
-        if (candidates.empty())
-        {
-            mPickCallback(PickResult{});
-            return;
-        }
-
-        auto promise = std::make_shared<std::promise<uint32_t>>();
-        std::future<uint32_t> future = promise->get_future();
+        auto promise = std::make_shared<std::promise<HitTestResult>>();
+        std::future<HitTestResult> future = promise->get_future();
 
         CameraProxyHandle cameraProxyHandle = mCamera.getProxyHandle();
-        SceneProxyHandle sceneProxyHandle = mCamera.getAttachedSceneProxyHandle();
-
         Context::get().getRenderFrontend().enqueueLambda(
-            [cameraProxyHandle, sceneProxyHandle, candidates = std::move(candidates), localPixelPos, promise](FrameContext& context) mutable
+            [cameraProxyHandle, localPixelPos, radius, promise](FrameContext& context)
             {
-                auto& proxyManager = context.getProxyManager();
-                CameraProxy* cameraProxy = proxyManager.getProxy(cameraProxyHandle);
-                SceneProxy* sceneProxy = proxyManager.getProxy(sceneProxyHandle);
-                if (cameraProxy && sceneProxy)
-                {
-                    if (const hyp::SceneView* sceneView = cameraProxy->getLastSceneView())
-                    {
-                        PickPass::addToRenderGraph(
-                            context.getRenderGraph(),
-                            Context::get().getRendererContext(),
-                            *sceneProxy,
-                            *sceneView,
-                            *cameraProxy,
-                            std::move(candidates),
-                            localPixelPos,
-                            promise
-                        );
-                        return;
-                    }
-                }
-                // proxy 还没就绪/这一帧没有有效 SceneView——没有东西可点, 不是错误
-                promise->set_value(0);
+                if (CameraProxy* cameraProxy = context.getProxyManager().getProxy(cameraProxyHandle))
+                    cameraProxy->requestHitTest(HitTestRequest{ localPixelPos, radius, promise });
+                else
+                    promise->set_value(HitTestResult{});
             }
         );
 
-        // requestScene 在请求发起时就固定下来, 不读 resolve 时的 mAttachedScene——回调触发前
-        // 场景可能已经切换, 用切换后的 Scene 去 findComponent() 会拿一份跟当前 resolveTable
-        // 毫不相干的查找结果, 必须用请求发起那一刻的 Scene。
-        // 捕获 this 是有意的: mPickCallback 由 SceneView 设置, 只要这个 SceneViewport(SceneView
-        // 的成员)还活着回调就有意义, 跟这个类其它 enqueueLambda 捕获裸 this/成员指针是同一个
-        // 生命周期假设。
-        Scene* requestScene = mAttachedScene;
+        // 关联的场景或视口失效后, 不再分发这次拾取结果。
+        if (!mPickLifetime)
+            mPickLifetime = std::make_shared<int>(0);
+        std::weak_ptr<void> pickLifetime = mPickLifetime;
+        const ObjectHandle sceneHandle = mAttachedScene->getHandle();
+        const double4x4 viewToWorld = glm::inverse(mCamera.getViewMatrix());
+        const double4x4 clipToView = glm::inverse(double4x4(mCamera.getProjectionMatrix()));
+        const uint2 extent = mExtent;
         Context::get().getRenderFrontend().onFutureReady(
             std::move(future),
-            [this, requestScene, resolveTable = std::move(resolveTable)](uint32_t rawPickId)
+            [this, pickLifetime, sceneHandle, callback = std::move(callback), viewToWorld, clipToView, extent, localPixelPos](HitTestResult hit)
             {
-                PickResult result;
-                if (rawPickId != 0)
+                if (pickLifetime.expired())
+                    return;
+                Scene* requestScene = static_cast<Scene*>(sceneHandle.clazz->resolve(sceneHandle));
+                if (!requestScene || mAttachedScene != requestScene)
+                    return;
+                auto unproject = [&](double2 pixel, double depth)
                 {
-                    auto it = resolveTable.find(rawPickId);
-                    if (it != resolveTable.end())
+                    const double4 clip(
+                        pixel.x / double(extent.x) * 2.0 - 1.0,
+                        1.0 - pixel.y / double(extent.y) * 2.0,
+                        depth,
+                        1.0
+                    );
+                    const double4 view = clipToView * clip;
+                    return double3(viewToWorld * double4(double3(view) / view.w, 1.0));
+                };
+
+                PickResult result;
+                result.rayOrigin = double3(viewToWorld[3]);
+                const double3 nearPoint = unproject(double2(localPixelPos) + 0.5, 1.0);
+                result.rayDirection = float3(glm::normalize(nearPoint - result.rayOrigin));
+
+                if (hit.owner.isValid())
+                {
+                    if (Component* component = requestScene->findComponent(hit.owner))
                     {
-                        if (Component* component = requestScene->findComponent(it->second.first))
-                        {
-                            result.component = component;
-                            result.subIndex = it->second.second;
-                        }
+                        result.component = component;
+                        result.subIndex = hit.subIndex;
+                        result.worldPosition = unproject(double2(hit.pixel) + 0.5, hit.depth);
                     }
                 }
-                mPickCallback(result);
+                callback(result);
             }
         );
+    }
+}
+
+namespace hyp
+{
+    template <> Type* Reflection::createType<ed::CameraControllerType>()
+    {
+        auto e = new TEnumeration<ed::CameraControllerType>("CameraControllerType");
+        e->addValue("Fly", ed::CameraControllerType::Fly);
+        e->addValue("Globe", ed::CameraControllerType::Globe);
+        e->addValue("Orbit", ed::CameraControllerType::Orbit);
+        return e;
     }
 }

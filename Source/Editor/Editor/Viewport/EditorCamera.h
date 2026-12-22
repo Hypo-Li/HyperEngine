@@ -1,7 +1,9 @@
 #pragma once
 #include <Engine/Texture/RenderTarget.h>
 #include <Renderer/RendererDefines.h>
-#include <RenderBase/ProxyHandle.h>
+#include <Renderer/PostProcess/PostProcessSettings.h>
+#include <Renderer/Visualization/VisualizationItems.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 #include <Core/Math/Vector.h>
 #include <Core/Math/Matrix.h>
@@ -101,6 +103,15 @@ namespace hyp::ed
             return mAttachedSceneProxyHandle;
         }
 
+        void setVisualizationMask(const VisualizationMask& mask);
+
+        const PostProcessSettings& getPostProcessSettings() const noexcept
+        {
+            return mPostProcessSettings;
+        }
+
+        void setPostProcessSettings(const PostProcessSettings& settings);
+
     private:
         void recomputeViewMatrix() noexcept;
 
@@ -121,10 +132,12 @@ namespace hyp::ed
 
         CameraProxyHandle mProxyHandle;
         bool mAttached = false;
+        VisualizationMask mVisualizationMask;
+        PostProcessSettings mPostProcessSettings;
 
         SceneProxyHandle mAttachedSceneProxyHandle;
 
-        TRef<RenderTarget> mRenderTarget;
+        RenderTarget* mRenderTarget = nullptr;
 
         double3 mPosition = double3(0.0, 0.0, 0.0);
         float3 mForward = float3(0.0f, 1.0f, 0.0f);

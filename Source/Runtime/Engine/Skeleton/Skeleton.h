@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <Core/Object/Object.h>
 #include <Core/Common/HString.h>
 #include <Core/Math/Vector.h>
@@ -9,7 +10,7 @@ namespace hyp
 {
     // 骨骼层级——独立于任何具体 SkeletalMesh 的资产, 多个 SkeletalMesh(不同 LOD/换装/角色)
     // 可以共用同一份 Skeleton, 同一份动画数据就能在它们之间直接复用
-    class Skeleton : public Object
+    class HYP_API Skeleton : public Object
     {
         REFLECT_CLASS(Skeleton)
     public:
@@ -88,6 +89,17 @@ namespace hyp
         // 没有同名挂点时返回 -1
         int32_t findSocketIndex(HString name) const noexcept;
 
+        void removeSocket(uint32_t index);
+
+        // 名字为空或与其它挂点重名时返回 false 且不修改
+        bool setSocketName(uint32_t index, HString name);
+
+        void setSocketLocalPosition(uint32_t index, float3 position);
+
+        void setSocketLocalRotation(uint32_t index, Quaternion rotation);
+
+        void setSocketLocalScale(uint32_t index, float3 scale);
+
     private:
         void resolveSocket(Socket& socket) const noexcept;
 
@@ -98,9 +110,9 @@ namespace hyp
         std::vector<float4x4> mInverseBindMatrices;
     };
 
-    template <> Type* Reflection::createType<Skeleton::Bone>();
+    template <> HYP_API Type* Reflection::createType<Skeleton::Bone>();
 
-    template <> Type* Reflection::createType<Skeleton::Socket>();
+    template <> HYP_API Type* Reflection::createType<Skeleton::Socket>();
 
-    template <> Type* Reflection::createType<Skeleton>();
+    template <> HYP_API Type* Reflection::createType<Skeleton>();
 }

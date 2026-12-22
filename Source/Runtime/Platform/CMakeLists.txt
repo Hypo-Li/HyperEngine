@@ -1,8 +1,19 @@
 find_package(glfw3 CONFIG REQUIRED)
+find_package(glm CONFIG REQUIRED)
+find_package(CURL CONFIG REQUIRED)
 
-add_smart_library(Platform)
+add_smart_library(Platform OBJECT)
 
-target_link_libraries (Platform PUBLIC Core glfw)
+target_link_libraries (Platform PUBLIC glm::glm-header-only glfw ${CMAKE_DL_LIBS})
+target_link_libraries (Platform PRIVATE CURL::libcurl)
+
+if (MSVC)
+    target_compile_options(Platform PUBLIC /utf-8)
+endif()
+
+if(WIN32)
+    target_link_libraries(Platform PRIVATE psapi)
+endif()
 
 if(LINUX)
     find_package(X11 QUIET)

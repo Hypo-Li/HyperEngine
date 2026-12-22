@@ -38,6 +38,10 @@ namespace hyp::vk
             flags |= VK_SHADER_STAGE_FRAGMENT_BIT;
         if (enumHasAnyFlags(stage, rhi::ShaderStage::Compute))
             flags |= VK_SHADER_STAGE_COMPUTE_BIT;
+        if (enumHasAnyFlags(stage, rhi::ShaderStage::Task))
+            flags |= VK_SHADER_STAGE_TASK_BIT_EXT;
+        if (enumHasAnyFlags(stage, rhi::ShaderStage::Mesh))
+            flags |= VK_SHADER_STAGE_MESH_BIT_EXT;
         return flags;
     }
 
@@ -132,7 +136,7 @@ namespace hyp::vk
             }
             if (!found)
             {
-                LOG_ERROR("BindGroupEntry binding %u not found in layout", entry.binding);
+                LOG_ERROR("BindGroupEntry binding {} not found in layout", entry.binding);
                 continue;
             }
 

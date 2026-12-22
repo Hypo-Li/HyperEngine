@@ -15,8 +15,10 @@
 # 多重散射编码(而不是原始 Karis 的 (A, B) scale-bias 编码), 具体原理见下面
 # compute_dfg() 的注释。
 #
-# 输出格式: 128x128, RG16F, 无 mip, 用 DX10 扩展头(DXGI_FORMAT_R16G16_FLOAT = 34)——
-# 传统 DDS_PIXELFORMAT 的 FourCC 表里没有直接对应 R16G16_FLOAT 的项, 必须走 DX10 头。
+# B 通道存 Charlie 分布和 Neubelt 可见性项的白色方向反照率；A 通道未使用。
+#
+# 输出格式: 128x128, RGBA16F, 无 mip, 用 DX10 扩展头(DXGI_FORMAT_R16G16B16A16_FLOAT = 10)——
+# 传统 DDS_PIXELFORMAT 的 FourCC 表里没有直接对应 R16G16B16A16_FLOAT 的项, 必须走 DX10 头。
 #
 # 依赖: numpy(pip install numpy)
 
@@ -25,9 +27,10 @@ import numpy as np
 
 LUT_SIZE = 128
 SAMPLE_COUNT = 1024
+SHEEN_SAMPLE_COUNT = 4096
 OUTPUT_PATH = "../Resource/DfgLut.dds"
 
-DXGI_FORMAT_R16G16_FLOAT = 34
+DXGI_FORMAT_R16G16B16A16_FLOAT = 10
 DDS_DIMENSION_TEXTURE2D = 3
 
 
@@ -53,6 +56,22 @@ def hammersley(i: int, n: int) -> tuple[float, float]:
 # 所有 texel 共用同一组采样点: Xi 序列本身只取决于 i/SAMPLE_COUNT, 和具体某个 texel
 # 的 (NoV, roughness) 无关, 提前算好避免每个 texel 重复计算。
 _XI = np.array([hammersley(i, SAMPLE_COUNT) for i in range(SAMPLE_COUNT)])  # (N, 2)
+_SHEEN_XI = np.array([hammersley(i, SHEEN_SAMPLE_COUNT) for i in range(SHEEN_SAMPLE_COUNT)])
+
+
+def compute_sheen_dfg(nov: float, perceptual_roughness: float) -> float:
+    # 对半程向量均匀采样，变量替换的 Jacobian 为 4 * VoH。
+    alpha = max(perceptual_roughness, 0.045) ** 2
+    phi = 2.0 * np.pi * _SHEEN_XI[:, 0]
+    noh = _SHEEN_XI[:, 1]
+    sin_h = np.sqrt(np.maximum(1.0 - noh * noh, 0.0))
+    voh_raw = np.sqrt(max(1.0 - nov * nov, 0.0)) * sin_h * np.cos(phi) + nov * noh
+    voh = np.maximum(voh_raw, 0.0)
+    nol = np.maximum(2.0 * voh_raw * noh - nov, 0.0)
+    distribution = (2.0 + 1.0 / alpha) * np.power(
+        np.maximum(1.0 - noh * noh, 0.0078125), 0.5 / alpha) / (2.0 * np.pi)
+    visibility = 1.0 / np.maximum(4.0 * (nol + nov - nol * nov), 0.00001532)
+    return float(np.mean(distribution * visibility * nol * voh) * (8.0 * np.pi))
 
 
 def importance_sample_ggx(xi: np.ndarray, alpha: float) -> np.ndarray:
@@ -137,21 +156,22 @@ def compute_dfg(nov: float, perceptual_roughness: float) -> tuple[float, float]:
 def build_lut() -> np.ndarray:
     # texel (row, col): row 对应粗糙度轴, col 对应 NoV 轴, 读取端按同样的 (NoV,
     # roughness) 顺序采样这张贴图。用像素中心取值(+0.5), 避免 NoV=0/roughness=0
-    # 这类边界值正好落在网格顶点上。
-    lut = np.zeros((LUT_SIZE, LUT_SIZE, 2), dtype=np.float32)
+    # 这类边界值正好落在网格顶点上。RG 为 GGX，B 为 Charlie Sheen，A 保留。
+    lut = np.zeros((LUT_SIZE, LUT_SIZE, 4), dtype=np.float32)
     for row in range(LUT_SIZE):
         perceptual_roughness = (row + 0.5) / LUT_SIZE
         for col in range(LUT_SIZE):
             nov = (col + 0.5) / LUT_SIZE
             lut[row, col, 0], lut[row, col, 1] = compute_dfg(nov, perceptual_roughness)
+            lut[row, col, 2] = compute_sheen_dfg(nov, perceptual_roughness)
     return lut
 
 
 def write_dds(path: str, lut: np.ndarray) -> None:
-    half_pixels = lut.astype(np.float16)  # IEEE754 binary16, 和 DXGI R16G16_FLOAT 的内存布局完全一致
+    half_pixels = lut.astype(np.float16)  # IEEE754 binary16, 和 DXGI R16G16B16A16_FLOAT 的内存布局完全一致
     pixel_bytes = half_pixels.tobytes()
 
-    bytes_per_pixel = 4  # 2 channel * 2 byte (half)
+    bytes_per_pixel = 8  # 4 channel * 2 byte (half)
     pitch = LUT_SIZE * bytes_per_pixel
 
     DDSD_CAPS = 0x1
@@ -184,7 +204,7 @@ def write_dds(path: str, lut: np.ndarray) -> None:
 
     dx10_header = struct.pack(
         "<5I",
-        DXGI_FORMAT_R16G16_FLOAT,  # dxgiFormat
+        DXGI_FORMAT_R16G16B16A16_FLOAT,  # dxgiFormat
         DDS_DIMENSION_TEXTURE2D,  # resourceDimension
         0,  # miscFlag
         1,  # arraySize

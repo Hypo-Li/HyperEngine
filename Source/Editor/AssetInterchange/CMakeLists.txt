@@ -7,3 +7,6 @@ target_link_libraries(AssetInterchange PUBLIC Engine)
 # 内部按需 #include 的依赖, 装在同一个 vcpkg include 目录下, 不用再单独 find_path 一次
 find_path(TINYGLTF_INCLUDE_DIRS "tiny_gltf.h")
 target_include_directories(AssetInterchange PRIVATE ${TINYGLTF_INCLUDE_DIRS})
+
+find_package(meshoptimizer CONFIG REQUIRED)
+target_link_libraries(AssetInterchange PRIVATE meshoptimizer::meshoptimizer)

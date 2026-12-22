@@ -1,7 +1,7 @@
 #pragma once
 #include "AssetEditorTabHost.h"
 
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 #include <memory>
 #include <vector>
@@ -17,7 +17,7 @@ namespace hyp::ed
     class EditorTab;
     class MainEditorTab;
     class AssetEditorTab;
-    class EditorSelection;
+    class SceneSelection;
     class UndoStack;
     class ThumbnailProvider;
 
@@ -26,7 +26,7 @@ namespace hyp::ed
     class EditorTabManager : public AssetEditorTabHost
     {
     public:
-        EditorTabManager(Editor& editor, Engine& engine, EditorSelection& selection, UndoStack& undoStack, ThumbnailProvider& iconProvider);
+        EditorTabManager(Editor& editor, Engine& engine, SceneSelection& selection, UndoStack& undoStack, ThumbnailProvider& iconProvider);
         ~EditorTabManager() override;
 
         // 画当前激活的 tab, 并顺手把这一帧被标记关闭的资产 tab 摘掉, 见 AssetEditorTab::
@@ -45,9 +45,9 @@ namespace hyp::ed
         MainEditorTab& getMainTab() noexcept { return *mMainTab; }
         const std::vector<std::unique_ptr<AssetEditorTab>>& getAssetTabs() const noexcept { return mAssetTabs; }
         EditorTab* getActiveTab() const noexcept { return mActiveTab; }
-        void setActiveTab(EditorTab* tab) noexcept { mActiveTab = tab; }
+        void setActiveTab(EditorTab* tab);
 
-        // GlobalShortcuts 的 Ctrl+Q/Ctrl+E 用。按 [mMainTab, ...mAssetTabs] 现算前后一个——
+        // Editor 里全局快捷键 Ctrl+Q/Ctrl+E 用。按 [mMainTab, ...mAssetTabs] 现算前后一个——
         // mAssetTabs 本身就是标签条上的显示顺序, 见 syncAssetTabOrder()。
         void activateNextTab();
         void activatePreviousTab();

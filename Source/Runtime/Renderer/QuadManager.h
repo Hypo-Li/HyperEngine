@@ -1,15 +1,17 @@
 #pragma once
-#include <RenderBase/RangeTable.h>
-#include <RenderBase/StagingAllocator.h>
-#include <RenderBase/VertexLayout.h>
+#include <RenderBase/GpuResource/RangeTable.h>
+#include <RenderBase/GpuResource/StagingAllocator.h>
+#include <RenderBase/GpuResource/VertexLayout.h>
 
-#include <Core/Common/Refable.h>
+#include <Core/Common/RefCounted.h>
 #include <Core/Math/Vector.h>
+#include <RHI/BindGroup.h>
 #include <RHI/Buffer.h>
 #include <RHI/CommandList.h>
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace hyp
@@ -46,13 +48,13 @@ namespace hyp
     };
     static_assert(sizeof(QuadInstanceData) == 56);
 
-    // 绑定组由 SceneProxy 持有, 因为它还要包含 InstanceData 和全局重映射缓冲。
+    // Quad 的顶点布局绑定组由本类持有: 其中的 InstanceData 和索引缓冲是 SceneProxy 的缓冲, 创建时传入。
     class QuadManager
     {
     public:
         static VertexLayout getVertexLayout();
 
-        QuadManager(RenderBackend& renderBackend, uint32_t elementCapacity, uint32_t instanceCapacity);
+        QuadManager(RenderBackend& renderBackend, uint32_t elementCapacity, uint32_t instanceCapacity, std::span<const rhi::Buffer* const> sceneBuffers);
 
         ~QuadManager();
 
@@ -95,6 +97,14 @@ namespace hyp
             return *mInstanceDataBuffer;
         }
 
+        const rhi::BindGroup& getBindGroup() const noexcept
+        {
+            return *mBindGroup;
+        }
+
+        // Quad 的顶点布局绑定组里的全部缓冲条目: InstanceData、索引、Quad 元素、Quad 实例数据
+        std::vector<const rhi::Buffer*> getBuffers(std::span<const rhi::Buffer* const> sceneBuffers) const;
+
     private:
         void flushInstanceUploads(rhi::CommandList& cmdList);
 
@@ -104,7 +114,8 @@ namespace hyp
         TRangeTable<QuadElement> mElementTable;
 
         uint32_t mInstanceCapacity = 0;
-        TRef<rhi::Buffer> mInstanceDataBuffer;
+        TRefCountPtr<rhi::Buffer> mInstanceDataBuffer;
+        TRefCountPtr<rhi::BindGroup> mBindGroup;
         bool mInstanceDataBufferInitialized = false;
         std::vector<uint32_t> mFreeInstanceIndices;
         uint32_t mInstanceIndexCount = 0;

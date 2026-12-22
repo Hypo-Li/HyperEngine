@@ -1,5 +1,5 @@
 #pragma once
-#include "Resource.h"
+#include <RenderBase/RenderGraph/Resource.h>
 
 namespace hyp::rg
 {

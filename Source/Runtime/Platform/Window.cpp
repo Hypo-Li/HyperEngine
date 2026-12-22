@@ -1,6 +1,7 @@
 #include "Window.h"
-#include <Core/Common/LogSystem.h>
+#include <cassert>
 #include <stdexcept>
+#include <unordered_map>
 
 #include <GLFW/glfw3.h>
 #ifdef _WIN32
@@ -49,7 +50,7 @@ namespace hyp
     static void resizeCallback(GLFWwindow* window, int width, int height)
     {
         Window* wnd = gWindowMap.at(window);
-        wnd->setFramebufferSize(uint2(width, height));
+        wnd->setFramebufferSize(glm::uvec2(width, height));
         auto it = gResizeCallbackMap.find(window);
         if (it != gResizeCallbackMap.end())
         {
@@ -105,16 +106,16 @@ namespace hyp
 
     static void windowIconifyCallback(GLFWwindow* window, int iconified)
     {
-        uint2 size;
+        glm::uvec2 size;
         if (iconified)
         {
-            size = uint2(0, 0);
+            size = glm::uvec2(0, 0);
         }
         else
         {
             int width, height;
             glfwGetFramebufferSize(window, &width, &height);
-            size = uint2(width, height);
+            size = glm::uvec2(width, height);
         }
         Window* wnd = gWindowMap.at(window);
         wnd->setFramebufferSize(size);
@@ -147,7 +148,7 @@ namespace hyp
             throw std::runtime_error("Failed to create GLFW window");
         }
 
-        mFramebufferSize.store(uint2{ width, height }, std::memory_order_release);
+        mFramebufferSize.store(glm::uvec2{ width, height }, std::memory_order_release);
         glfwSetFramebufferSizeCallback((GLFWwindow*)mWindow, resizeCallback);
         glfwSetMouseButtonCallback((GLFWwindow*)mWindow, mouseButtonCallback);
         glfwSetCursorPosCallback((GLFWwindow*)mWindow, cursorPositionCallback);
@@ -201,37 +202,39 @@ namespace hyp
         glfwWaitEvents();
     }
 
-    void Window::setFramebufferSize(uint2 size)
+    void Window::setFramebufferSize(glm::uvec2 size)
     {
         mFramebufferSize.store(size, std::memory_order_release);
     }
 
-    uint2 Window::getFramebufferSize() const
+    glm::uvec2 Window::getFramebufferSize() const
     {
         return mFramebufferSize.load(std::memory_order_acquire);
     }
 
-    double2 Window::getCursorPosition() const
+    glm::dvec2 Window::getCursorPosition() const
     {
         double xpos, ypos;
         glfwGetCursorPos((GLFWwindow*)mWindow, &xpos, &ypos);
-        return double2{ xpos, ypos };
+        return glm::dvec2{ xpos, ypos };
     }
 
-    float2 Window::getContentScale() const
+    glm::vec2 Window::getContentScale() const
     {
         float xscale, yscale;
         glfwGetWindowContentScale((GLFWwindow*)mWindow, &xscale, &yscale);
-        return float2{ xscale, yscale };
+        return glm::vec2{ xscale, yscale };
     }
 
     void Window::captureCursor() const
     {
+        ++mCursorModeRevision;
         glfwSetInputMode((GLFWwindow*)mWindow, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
     }
 
     void Window::releaseCursor() const
     {
+        ++mCursorModeRevision;
         glfwSetInputMode((GLFWwindow*)mWindow, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     }
 

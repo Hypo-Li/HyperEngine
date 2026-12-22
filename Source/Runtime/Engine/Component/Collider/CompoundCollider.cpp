@@ -19,7 +19,7 @@ namespace hyp
     {
         auto c = new TClass<CompoundCollider, Collider>("CompoundCollider");
         c->setDisplayName("Compound Collider");
-        c->addProperty("Compound Collision", &CompoundCollider::mCompoundCollision);
+        c->addProperty("Compound Collision", &CompoundCollider::mCompoundCollision)->addAttribute(attr::AssetPicker{});
         return c;
     }
 }

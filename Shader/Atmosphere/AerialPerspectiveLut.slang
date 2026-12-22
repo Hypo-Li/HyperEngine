@@ -32,6 +32,9 @@ void ComputeMain(uint3 globalID : SV_DispatchThreadID)
     float slice = (globalID.z + 0.5) / SLICE_COUNT;
     slice *= slice * SLICE_COUNT;
     float tMax = aerialPerspectiveSliceToDepth(slice);
+    float worldDirScaleFactor;
+    worldDir = scaleWorldDir(Atmosphere, worldDir, worldDirScaleFactor);
+    tMax *= worldDirScaleFactor;
     // ray marching endpoint
     float3 newPos = worldPos + tMax * worldDir;
     float viewHeight = length(newPos);
@@ -52,14 +55,14 @@ void ComputeMain(uint3 globalID : SV_DispatchThreadID)
         // move the viewpoint around the atmosphere and avoid inefficient stepping
         if (!moveToTopAtmosphere(Atmosphere, worldPos, worldDir))
         {
-            AerialPerspectiveLutImage.Store(globalID, float4(0, 0, 0, 1));
+            AerialPerspectiveLutImage.Store(globalID, float4(0, 0, 0, 0));
             return;
         }
         float lengthToAtmosphere = length(prevWorldPos - worldPos);
         // determines whether the maximum length of the step is less than the length of the move
         if (tMaxMax < lengthToAtmosphere)
         {
-            AerialPerspectiveLutImage.Store(globalID, float4(0, 0, 0, 1));
+            AerialPerspectiveLutImage.Store(globalID, float4(0, 0, 0, 0));
             return;
         }
         // the maximum length of the corrected step is the length of the step actually taken in the atmosphere

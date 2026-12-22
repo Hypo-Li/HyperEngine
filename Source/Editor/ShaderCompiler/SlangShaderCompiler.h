@@ -1,5 +1,5 @@
 #pragma once
-#include <RenderBase/ShaderCompiler.h>
+#include <RenderBase/Shader/ShaderCompiler.h>
 
 namespace hyp
 {
@@ -9,10 +9,9 @@ namespace hyp
     class SlangShaderCompiler : public IShaderCompiler
     {
     public:
-        std::vector<std::vector<uint8_t>> compileToSpirvs(
+        std::vector<CompiledStage> compileToSpirvs(
             const char* name,
             const char* source,
-            std::span<const ShaderStage> stages,
             const char* fileName,
             const std::filesystem::path& shaderDir,
             const rhi::ShaderCompileTarget& target,
@@ -21,16 +20,23 @@ namespace hyp
             bool withDebugInfo = false
         ) override;
 
-        std::vector<std::vector<uint8_t>> compileToWgsls(
+        std::vector<CompiledStage> compileToWgsls(
             const char* name,
             const char* source,
-            std::span<const ShaderStage> stages,
             const char* fileName,
             const std::filesystem::path& shaderDir,
             const rhi::ShaderCompileTarget& target,
             std::span<const ShaderMacro> macros = {},
             bool optimize = true,
             bool withDebugInfo = false
+        ) override;
+
+        std::optional<bool> analyzeImplicitDerivatives(
+            const char* name,
+            const char* source,
+            const char* fileName,
+            const std::filesystem::path& shaderDir,
+            std::span<const ShaderMacro> macros = {}
         ) override;
 
         std::vector<std::string> getDependencyFiles(

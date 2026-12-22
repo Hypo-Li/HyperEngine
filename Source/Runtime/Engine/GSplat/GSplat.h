@@ -1,7 +1,8 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <Core/Object/Object.h>
 #include <Core/Math/Vector.h>
-#include <Core/Math/Box.h>
+#include <Core/Math/BoxSphereBounds.h>
 
 namespace hyp
 {
@@ -15,13 +16,15 @@ namespace hyp
         std::array<uint8_t, 4> rotation;
     };
 
-    class GSplat : public Object
+    class HYP_API GSplat : public Object
     {
         REFLECT_CLASS(GSplat)
     public:
         GSplat();
 
         ~GSplat() noexcept;
+
+        void postLoad() override;
 
         void setSplatData(std::vector<SplatData>&& data);
 
@@ -30,18 +33,21 @@ namespace hyp
             return mSplatData;
         }
 
-        const Boxf& getBoundingBox() const noexcept
+        const BoxSphereBoundsf& getBounds() const noexcept
         {
-            return mBoundingBox;
+            return mBounds;
         }
+
+    private:
+        void updateDerivedData() noexcept;
 
     private:
         std::vector<SplatData> mSplatData;
         uint32_t mSplatCount = 0;
-        Boxf mBoundingBox;
+        BoxSphereBoundsf mBounds;
     };
 
-    template <> Type* Reflection::createType<SplatData>();
+    template <> HYP_API Type* Reflection::createType<SplatData>();
 
-    template <> Type* Reflection::createType<GSplat>();
+    template <> HYP_API Type* Reflection::createType<GSplat>();
 }

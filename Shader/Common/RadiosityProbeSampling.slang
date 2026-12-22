@@ -32,6 +32,14 @@ float2 getRadiosityProbeTexelCenter(Texture2D<float4> blueNoiseVec2Texture, uint
     return blueNoiseVec2Texture.Load(int3(texelCoord, 0)).rg;
 }
 
+// 跟 UE BlueNoiseCommon.ush::GetBlueNoiseDitheredCoverage() 一致, 0.83 是 UE 为对齐旧版抖动外观取的系数;
+// temporalIndex 偏移 1/4 周期, 跟 ShortRangeAO 的 0 和 1/2 周期错开。返回值 < 0 表示这个像素被抖掉
+float getBlueNoiseDitheredCoverage(Texture2D<float4> blueNoiseVec2Texture, uint temporalIndex, uint2 pixel, float coverage)
+{
+    float noise = getRadiosityProbeTexelCenter(blueNoiseVec2Texture, temporalIndex + (kBlueNoiseVec2Dimensions.z - 1u) / 4u, pixel).x;
+    return coverage + 0.83 * noise - 0.5;
+}
+
 // 跟 UE LumenRadiosity.usf::CalculatePlaneWeight() 一致(ProbePlaneWeightingDepthScale 默认值
 // -100, LR.cpp:84)——[B] SpatialFilter、[D] Integrate 共用同一份公式, 不允许各自漂移
 static const float kProbePlaneWeightingDepthScale = -100.0;

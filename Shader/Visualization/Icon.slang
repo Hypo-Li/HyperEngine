@@ -41,8 +41,20 @@ struct VaryingsIcon
     float4 color : COLOR0;
 };
 
+#if VISUALIZATION_PICK
+// 片元入口要把 flat 成员单独声明成参数, 原因见 Material/Opaque.slang 里同名位置的注释
+struct IconStageOutput
+{
+    VaryingsIcon varyings;
+    nointerpolation uint pickId : TEXCOORD1;
+};
+typedef IconStageOutput IconVertexOutput;
+#else
+typedef VaryingsIcon IconVertexOutput;
+#endif
+
 [shader("vertex")]
-VaryingsIcon VertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
+IconVertexOutput VertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 {
     VisualizationIconInstance instance = gInstances[kPushConstants.offset + instanceId];
 
@@ -63,11 +75,28 @@ VaryingsIcon VertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_Instan
         output.svPosition.z = output.svPosition.w;
     output.uv = lerp(instance.atlasUV.xy, instance.atlasUV.zw, kQuadUVs[vertexId]);
     output.color = instance.color;
+#if VISUALIZATION_PICK
+    IconStageOutput stageOutput;
+    stageOutput.varyings = output;
+    stageOutput.pickId = instance.pickId;
+    return stageOutput;
+#else
     return output;
+#endif
 }
 
+#if VISUALIZATION_PICK
+[shader("fragment")]
+uint FragmentMain(in VaryingsIcon input, nointerpolation uint pickId : TEXCOORD1) : SV_Target
+{
+    if (IconAtlasTexture.Sample(IconAtlasSampler, input.uv).a * input.color.a < 0.5)
+        discard;
+    return pickId;
+}
+#else
 [shader("fragment")]
 float4 FragmentMain(VaryingsIcon input) : SV_Target
 {
     return IconAtlasTexture.Sample(IconAtlasSampler, input.uv) * input.color;
 }
+#endif

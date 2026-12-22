@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../../Framework/Component.h"
 #include "../../Physics/PhysicsLayer.h"
 #include "../../Physics/PhysicsTypes.h"
@@ -26,7 +27,7 @@ namespace hyp
     // 参数生成 ShapeDesc, 不直接调用任何物理后端的 API。isTrigger 没勾选时自动就是刚体,
     // 具体运动方式由 mMotionType 决定(Static/Dynamic/Kinematic), 两者是正交的属性, 不需要
     // 一个单独的 RigidBody 组件配对。
-    class Collider : public Component
+    class HYP_API Collider : public Component
     {
         friend class Scene;
         REFLECT_CLASS(Collider)
@@ -73,6 +74,11 @@ namespace hyp
         {
             mMass = mass;
         }
+
+        float getLinearDamping() const noexcept { return mLinearDamping; }
+        void setLinearDamping(float damping);
+        float getAngularDamping() const noexcept { return mAngularDamping; }
+        void setAngularDamping(float damping);
 
         // false(默认)时质量按 PhysicsMaterial::density x 形状体积自动算; true 时改用 getMass()。
         bool isOverrideMass() const noexcept
@@ -131,9 +137,12 @@ namespace hyp
             mCenter = center;
         }
 
-        // mCenter 按 Entity 世界旋转转到世界空间后的世界坐标——跟 onRegister() 里建物理体用的
-        // 是同一个公式, 不额外乘 scale(跟现有物理体摆放行为保持一致)
+        // mCenter 按 Entity 世界缩放、旋转转到世界空间后的世界坐标, 跟 onRegister() 里建物理体用的
+        // 是同一个值
         double3 getWorldCenter() const noexcept;
+
+        // 传给物理后端的缩放: Entity 世界缩放经 constrainShapeScale() 修正之后的值
+        float3 getPhysicsScale() const noexcept;
 
         virtual bool supportsDynamicMotion() const noexcept
         {
@@ -154,6 +163,8 @@ namespace hyp
         void onEndPlay() override;
 
         // 下面这批在编辑模式(没有物理世界)、Body 不存在或不是 Dynamic 时都是空操作。
+        void moveTo(double3 worldPosition, Quaternion worldRotation, float deltaTime);
+
         void addForce(float3 force);
 
         void addForceAtPosition(float3 force, double3 worldPosition);
@@ -190,20 +201,26 @@ namespace hyp
 
         PhysicsScene* getBodyPhysicsScene() const noexcept;
 
+        void applyDamping();
+
         bool mIsTrigger = false;
         HString mLayer = PhysicsLayerSettings::getDefaultLayerName();
         MotionType mMotionType = MotionType::Static;
         float mMass = 1.0f;
+        float mLinearDamping = 0.05f;
+        float mAngularDamping = 0.05f;
         bool mOverrideMass = false;
         float3 mCenterOfMassOffset = float3(0.0f);
         bool mOverrideCenterOfMass = false;
-        TRef<PhysicsMaterial> mPhysicsMaterial;
+        PhysicsMaterial* mPhysicsMaterial = nullptr;
         float3 mCenter = float3(0.0f);
 
         PhysicsBodyHandle mBodyHandle;
+        float mAppliedLinearDamping = 0.05f;
+        float mAppliedAngularDamping = 0.05f;
 
         std::vector<ITriggerListener*> mTriggerListeners;
     };
 
-    template <> Type* Reflection::createType<Collider>();
+    template <> HYP_API Type* Reflection::createType<Collider>();
 }

@@ -1,4 +1,4 @@
-#include "MeshShapeTypes.h"
+#include <RenderBase/MeshShapeTypes.h>
 
 #include <cassert>
 

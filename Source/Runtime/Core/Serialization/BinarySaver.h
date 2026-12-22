@@ -1,9 +1,10 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "BinaryArchive.h"
 
 namespace hyp
 {
-    class BinarySaver : public BinaryArchive
+    class HYP_API BinarySaver : public BinaryArchive
     {
     public:
         BinarySaver(bool isCooking = false);

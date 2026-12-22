@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "QuadRenderer.h"
 #include "../../Font/Font.h"
 
@@ -13,7 +14,7 @@ namespace hyp
         Right
     };
 
-    class TextRenderer : public QuadRenderer, public IFontListener
+    class HYP_API TextRenderer : public QuadRenderer, public IFontListener
     {
         REFLECT_CLASS(TextRenderer)
     public:
@@ -87,7 +88,7 @@ namespace hyp
 
         void detachFontListener();
 
-        TRef<Font> mFont;
+        Font* mFont = nullptr;
         bool mListeningToFont = false;
         std::string mText;
         float mFontSize = 1.0f;
@@ -97,7 +98,7 @@ namespace hyp
         float mMaxWidth = 0.0f;
     };
 
-    template <> Type* Reflection::createType<TextHorizontalAlignment>();
+    template <> HYP_API Type* Reflection::createType<TextHorizontalAlignment>();
 
-    template <> Type* Reflection::createType<TextRenderer>();
+    template <> HYP_API Type* Reflection::createType<TextRenderer>();
 }

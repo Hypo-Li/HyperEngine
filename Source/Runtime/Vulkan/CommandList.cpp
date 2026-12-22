@@ -3,6 +3,7 @@
 #include "BindGroup.h"
 #include "Buffer.h"
 #include "Pipeline.h"
+#include "QueryPool.h"
 #include "RenderPassCache.h"
 #include "Texture.h"
 #include "VkFormatUtil.h"
@@ -46,8 +47,12 @@ namespace hyp::vk
         }
     }
 
-    static void getBufferPipelineStageAndAccessMask(rhi::ResourceState state, VkPipelineStageFlags& stageMask, VkAccessFlags& accessMask) noexcept
+    static void getBufferPipelineStageAndAccessMask(rhi::ResourceState state, bool meshShaderEnabled, VkPipelineStageFlags& stageMask, VkAccessFlags& accessMask) noexcept
     {
+        const VkPipelineStageFlags graphicsShaderStages =
+            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+            (meshShaderEnabled ? VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT : 0);
         stageMask = 0;
         accessMask = 0;
 
@@ -74,7 +79,7 @@ namespace hyp::vk
         }
         if (enumHasAnyFlags(state, rhi::ResourceState::Graphics_Shader_Uniform))
         {
-            stageMask |= VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            stageMask |= graphicsShaderStages;
             accessMask |= VK_ACCESS_UNIFORM_READ_BIT;
         }
         if (enumHasAnyFlags(state, rhi::ResourceState::Compute_Shader_Uniform))
@@ -84,7 +89,7 @@ namespace hyp::vk
         }
         if (enumHasAnyFlags(state, rhi::ResourceState::Graphics_Shader_Storage_Read))
         {
-            stageMask |= VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            stageMask |= graphicsShaderStages;
             accessMask |= VK_ACCESS_SHADER_READ_BIT;
         }
         if (enumHasAnyFlags(state, rhi::ResourceState::Compute_Shader_Storage_Read))
@@ -94,7 +99,7 @@ namespace hyp::vk
         }
         if (enumHasAnyFlags(state, rhi::ResourceState::Graphics_Shader_Storage_Write))
         {
-            stageMask |= VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            stageMask |= graphicsShaderStages;
             accessMask |= VK_ACCESS_SHADER_WRITE_BIT;
         }
         if (enumHasAnyFlags(state, rhi::ResourceState::Compute_Shader_Storage_Write))
@@ -119,11 +124,14 @@ namespace hyp::vk
         }
     }
 
-    static void getTexturePipelineStageAndAccessMask(rhi::ResourceState state, VkPipelineStageFlags& stageMask, VkAccessFlags& accessMask) noexcept
+    static void getTexturePipelineStageAndAccessMask(rhi::ResourceState state, bool meshShaderEnabled, VkPipelineStageFlags& stageMask, VkAccessFlags& accessMask) noexcept
     {
-        static constexpr VkPipelineStageFlags kGraphicsShaderStages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        const VkPipelineStageFlags kGraphicsShaderStages =
+            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+            (meshShaderEnabled ? VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT : 0);
         static constexpr VkPipelineStageFlags kComputeShaderStages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-        static constexpr VkPipelineStageFlags kAllShaderStages = kGraphicsShaderStages | kComputeShaderStages;
+        const VkPipelineStageFlags kAllShaderStages = kGraphicsShaderStages | kComputeShaderStages;
         stageMask = 0;
         accessMask = 0;
 
@@ -227,8 +235,12 @@ namespace hyp::vk
         }
     }
 
-    static void getBufferPipelineStageAndAccessMask2(rhi::ResourceState state, VkPipelineStageFlags2& stageMask, VkAccessFlags2& accessMask) noexcept
+    static void getBufferPipelineStageAndAccessMask2(rhi::ResourceState state, bool meshShaderEnabled, VkPipelineStageFlags2& stageMask, VkAccessFlags2& accessMask) noexcept
     {
+        const VkPipelineStageFlags2 graphicsShaderStages =
+            VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+            (meshShaderEnabled ? VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT : 0);
         stageMask = 0;
         accessMask = 0;
 
@@ -255,7 +267,7 @@ namespace hyp::vk
         }
         if (enumHasAnyFlags(state, rhi::ResourceState::Graphics_Shader_Uniform))
         {
-            stageMask |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            stageMask |= graphicsShaderStages;
             accessMask |= VK_ACCESS_2_UNIFORM_READ_BIT;
         }
         if (enumHasAnyFlags(state, rhi::ResourceState::Compute_Shader_Uniform))
@@ -265,7 +277,7 @@ namespace hyp::vk
         }
         if (enumHasAnyFlags(state, rhi::ResourceState::Graphics_Shader_Storage_Read))
         {
-            stageMask |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            stageMask |= graphicsShaderStages;
             accessMask |= VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
         }
         if (enumHasAnyFlags(state, rhi::ResourceState::Compute_Shader_Storage_Read))
@@ -275,7 +287,7 @@ namespace hyp::vk
         }
         if (enumHasAnyFlags(state, rhi::ResourceState::Graphics_Shader_Storage_Write))
         {
-            stageMask |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            stageMask |= graphicsShaderStages;
             accessMask |= VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
         }
         if (enumHasAnyFlags(state, rhi::ResourceState::Compute_Shader_Storage_Write))
@@ -300,11 +312,14 @@ namespace hyp::vk
         }
     }
 
-    static void getTexturePipelineStageAndAccessMask2(rhi::ResourceState state, VkPipelineStageFlags2& stageMask, VkAccessFlags2& accessMask) noexcept
+    static void getTexturePipelineStageAndAccessMask2(rhi::ResourceState state, bool meshShaderEnabled, VkPipelineStageFlags2& stageMask, VkAccessFlags2& accessMask) noexcept
     {
-        static constexpr VkPipelineStageFlags2 kGraphicsShaderStages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        const VkPipelineStageFlags2 kGraphicsShaderStages =
+            VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+            (meshShaderEnabled ? VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT : 0);
         static constexpr VkPipelineStageFlags2 kComputeShaderStages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        static constexpr VkPipelineStageFlags2 kAllShaderStages = kGraphicsShaderStages | kComputeShaderStages;
+        const VkPipelineStageFlags2 kAllShaderStages = kGraphicsShaderStages | kComputeShaderStages;
         stageMask = 0;
         accessMask = 0;
 
@@ -671,6 +686,13 @@ namespace hyp::vk
                 ptr += sizeof(rhi::DrawIndexedIndirectCommand);
                 break;
             }
+            case rhi::CommandType::Draw_Mesh_Tasks_Indirect:
+            {
+                const auto* cmd = reinterpret_cast<const rhi::DrawMeshTasksIndirectCommand*>(ptr);
+                drawMeshTasksIndirectBackend(cmd->buffer, cmd->offset, cmd->drawCount, cmd->stride);
+                ptr += sizeof(rhi::DrawMeshTasksIndirectCommand);
+                break;
+            }
             case rhi::CommandType::Dispatch:
             {
                 const auto* cmd = reinterpret_cast<const rhi::DispatchCommand*>(ptr);
@@ -750,6 +772,27 @@ namespace hyp::vk
                 copyTextureToBufferBackend(cmd->srcTexture, cmd->dstBuffer, std::span(regions, cmd->regionCount));
 
                 ptr = regionsPtr + cmd->regionCount * sizeof(rhi::BufferTextureCopyRegion);
+                break;
+            }
+            case rhi::CommandType::Reset_Queries:
+            {
+                const auto* cmd = reinterpret_cast<const rhi::ResetQueriesCommand*>(ptr);
+                resetQueriesBackend(cmd->pool, cmd->firstQuery, cmd->queryCount);
+                ptr += sizeof(rhi::ResetQueriesCommand);
+                break;
+            }
+            case rhi::CommandType::Write_Timestamp:
+            {
+                const auto* cmd = reinterpret_cast<const rhi::WriteTimestampCommand*>(ptr);
+                writeTimestampBackend(cmd->pool, cmd->queryIndex);
+                ptr += sizeof(rhi::WriteTimestampCommand);
+                break;
+            }
+            case rhi::CommandType::Resolve_Queries:
+            {
+                const auto* cmd = reinterpret_cast<const rhi::ResolveQueriesCommand*>(ptr);
+                resolveQueriesBackend(cmd->pool, cmd->firstQuery, cmd->queryCount, cmd->dstBuffer, cmd->dstOffset);
+                ptr += sizeof(rhi::ResolveQueriesCommand);
                 break;
             }
             case rhi::CommandType::Begin_Debug_Group:
@@ -1115,6 +1158,13 @@ namespace hyp::vk
         vkCmdDrawIndexedIndirect(mCommandBuffer, vkBuffer, offset, drawCount, stride);
     }
 
+    void CommandList::drawMeshTasksIndirectBackend(const rhi::Buffer* buffer, uint64_t offset, uint32_t drawCount, uint32_t stride)
+    {
+        VkBuffer vkBuffer = buffer ? static_cast<const Buffer*>(buffer)->getHandle() : VK_NULL_HANDLE;
+        assert(getVkDevice().getDispatch().cmdDrawMeshTasksIndirect != nullptr && "VK_EXT_mesh_shader is not enabled");
+        getVkDevice().getDispatch().cmdDrawMeshTasksIndirect(mCommandBuffer, vkBuffer, offset, drawCount, stride);
+    }
+
     void CommandList::dispatchBackend(uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
     {
         vkCmdDispatch(mCommandBuffer, groupCountX, groupCountY, groupCountZ);
@@ -1126,35 +1176,62 @@ namespace hyp::vk
         vkCmdDispatchIndirect(mCommandBuffer, vkBuffer, offset);
     }
 
+    namespace
+    {
+        template <typename T, size_t InlineCapacity>
+        struct BarrierScratchBuffer
+        {
+            T inlineStorage[InlineCapacity];
+            std::vector<T> heapStorage;
+
+            T* prepare(size_t count)
+            {
+                if (count == 0)
+                    return nullptr;
+                if (count <= InlineCapacity)
+                    return inlineStorage;
+                heapStorage.resize(count);
+                return heapStorage.data();
+            }
+        };
+    }
+
     void CommandList::insertBarriersBackend(std::span<const rhi::BufferBarrier> bufferBarriers, std::span<const rhi::TextureBarrier> textureBarriers)
     {
+        if (bufferBarriers.empty() && textureBarriers.empty())
+            return;
+
+        static constexpr size_t kInlineBarrierCapacity = 8;
+        const bool meshShaderEnabled = getVkDevice().getFeatures().meshShader;
         if (mSynchronization2)
         {
-            std::vector<VkBufferMemoryBarrier2> vkBufferBarriers;
-            vkBufferBarriers.reserve(bufferBarriers.size());
-            for (const auto& src : bufferBarriers)
+            BarrierScratchBuffer<VkBufferMemoryBarrier2, kInlineBarrierCapacity> vkBufferScratch;
+            VkBufferMemoryBarrier2* vkBufferBarriers = vkBufferScratch.prepare(bufferBarriers.size());
+            for (size_t i = 0; i < bufferBarriers.size(); ++i)
             {
+                const auto& src = bufferBarriers[i];
                 VkBufferMemoryBarrier2 barrier = {};
                 barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
                 barrier.srcStageMask = 0;
                 barrier.srcAccessMask = 0;
                 barrier.dstStageMask = 0;
                 barrier.dstAccessMask = 0;
-                getBufferPipelineStageAndAccessMask2(src.oldState, barrier.srcStageMask, barrier.srcAccessMask);
-                getBufferPipelineStageAndAccessMask2(src.newState, barrier.dstStageMask, barrier.dstAccessMask);
+                getBufferPipelineStageAndAccessMask2(src.oldState, meshShaderEnabled, barrier.srcStageMask, barrier.srcAccessMask);
+                getBufferPipelineStageAndAccessMask2(src.newState, meshShaderEnabled, barrier.dstStageMask, barrier.dstAccessMask);
                 replaceEmptyComputeBarrierSource(src.oldState, barrier.dstStageMask, barrier.srcStageMask);
                 barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 barrier.buffer = src.buffer ? static_cast<const Buffer*>(src.buffer)->getHandle() : VK_NULL_HANDLE;
                 barrier.offset = src.offset;
                 barrier.size = src.size == rhi::kWholeBuffer ? VK_WHOLE_SIZE : static_cast<VkDeviceSize>(src.size);
-                vkBufferBarriers.push_back(barrier);
+                vkBufferBarriers[i] = barrier;
             }
 
-            std::vector<VkImageMemoryBarrier2> vkImageBarriers;
-            vkImageBarriers.reserve(textureBarriers.size());
-            for (const auto& src : textureBarriers)
+            BarrierScratchBuffer<VkImageMemoryBarrier2, kInlineBarrierCapacity> vkImageScratch;
+            VkImageMemoryBarrier2* vkImageBarriers = vkImageScratch.prepare(textureBarriers.size());
+            for (size_t i = 0; i < textureBarriers.size(); ++i)
             {
+                const auto& src = textureBarriers[i];
                 VkImageSubresourceRange range = {};
                 range.aspectMask = convertToVkImageAspectFlags(src.range.aspect);
                 range.baseMipLevel = src.range.baseMip;
@@ -1172,8 +1249,8 @@ namespace hyp::vk
                 barrier.srcAccessMask = 0;
                 barrier.dstStageMask = 0;
                 barrier.dstAccessMask = 0;
-                getTexturePipelineStageAndAccessMask2(src.oldState, barrier.srcStageMask, barrier.srcAccessMask);
-                getTexturePipelineStageAndAccessMask2(src.newState, barrier.dstStageMask, barrier.dstAccessMask);
+                getTexturePipelineStageAndAccessMask2(src.oldState, meshShaderEnabled, barrier.srcStageMask, barrier.srcAccessMask);
+                getTexturePipelineStageAndAccessMask2(src.newState, meshShaderEnabled, barrier.dstStageMask, barrier.dstAccessMask);
                 replaceEmptyComputeBarrierSource(src.oldState, barrier.dstStageMask, barrier.srcStageMask);
                 barrier.oldLayout = getImageLayout(src.oldState, src.oldState == rhi::ResourceState::Present);
                 barrier.newLayout = getImageLayout(src.newState);
@@ -1182,34 +1259,32 @@ namespace hyp::vk
                 barrier.image = src.texture ? static_cast<const Texture*>(src.texture)->getHandle() : VK_NULL_HANDLE;
                 barrier.subresourceRange = range;
 
-                vkImageBarriers.push_back(barrier);
+                vkImageBarriers[i] = barrier;
             }
 
             // 一个 VkDependencyInfo 同时携带 buffer/image memory barrier,一次 vkCmdPipelineBarrier2 搞定
-            if (!vkBufferBarriers.empty() || !vkImageBarriers.empty())
-            {
-                VkDependencyInfoKHR dependencyInfo = {};
-                dependencyInfo.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
-                dependencyInfo.dependencyFlags = 0;
-                dependencyInfo.bufferMemoryBarrierCount = static_cast<uint32_t>(vkBufferBarriers.size());
-                dependencyInfo.pBufferMemoryBarriers = vkBufferBarriers.data();
-                dependencyInfo.imageMemoryBarrierCount = static_cast<uint32_t>(vkImageBarriers.size());
-                dependencyInfo.pImageMemoryBarriers = vkImageBarriers.data();
+            VkDependencyInfoKHR dependencyInfo = {};
+            dependencyInfo.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO_KHR;
+            dependencyInfo.dependencyFlags = 0;
+            dependencyInfo.bufferMemoryBarrierCount = static_cast<uint32_t>(bufferBarriers.size());
+            dependencyInfo.pBufferMemoryBarriers = vkBufferBarriers;
+            dependencyInfo.imageMemoryBarrierCount = static_cast<uint32_t>(textureBarriers.size());
+            dependencyInfo.pImageMemoryBarriers = vkImageBarriers;
 
-                getVkDevice().getDispatch().cmdPipelineBarrier2(mCommandBuffer, &dependencyInfo);
-            }
+            getVkDevice().getDispatch().cmdPipelineBarrier2(mCommandBuffer, &dependencyInfo);
         }
         else
         {
-            std::vector<VkBufferMemoryBarrier> vkBufferBarriers;
-            vkBufferBarriers.reserve(bufferBarriers.size());
-            std::vector<VkImageMemoryBarrier> vkImageBarriers;
-            vkImageBarriers.reserve(textureBarriers.size());
+            BarrierScratchBuffer<VkBufferMemoryBarrier, kInlineBarrierCapacity> vkBufferScratch;
+            VkBufferMemoryBarrier* vkBufferBarriers = vkBufferScratch.prepare(bufferBarriers.size());
+            BarrierScratchBuffer<VkImageMemoryBarrier, kInlineBarrierCapacity> vkImageScratch;
+            VkImageMemoryBarrier* vkImageBarriers = vkImageScratch.prepare(textureBarriers.size());
             VkPipelineStageFlags srcStage = 0;
             VkPipelineStageFlags dstStage = 0;
 
-            for (const auto& src : bufferBarriers)
+            for (size_t i = 0; i < bufferBarriers.size(); ++i)
             {
+                const auto& src = bufferBarriers[i];
                 VkBufferMemoryBarrier barrier = {};
                 barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
                 barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -1220,17 +1295,18 @@ namespace hyp::vk
 
                 VkPipelineStageFlags localSrcStage = 0;
                 VkPipelineStageFlags localDstStage = 0;
-                getBufferPipelineStageAndAccessMask(src.oldState, localSrcStage, barrier.srcAccessMask);
-                getBufferPipelineStageAndAccessMask(src.newState, localDstStage, barrier.dstAccessMask);
+                getBufferPipelineStageAndAccessMask(src.oldState, meshShaderEnabled, localSrcStage, barrier.srcAccessMask);
+                getBufferPipelineStageAndAccessMask(src.newState, meshShaderEnabled, localDstStage, barrier.dstAccessMask);
                 replaceEmptyComputeBarrierSource(src.oldState, localDstStage, localSrcStage);
                 srcStage |= localSrcStage;
                 dstStage |= localDstStage;
 
-                vkBufferBarriers.push_back(barrier);
+                vkBufferBarriers[i] = barrier;
             }
 
-            for (const auto& src : textureBarriers)
+            for (size_t i = 0; i < textureBarriers.size(); ++i)
             {
+                const auto& src = textureBarriers[i];
                 VkImageSubresourceRange range = {};
                 range.aspectMask = convertToVkImageAspectFlags(src.range.aspect);
                 range.baseMipLevel = src.range.baseMip;
@@ -1253,27 +1329,24 @@ namespace hyp::vk
 
                 VkPipelineStageFlags localSrcStage = 0;
                 VkPipelineStageFlags localDstStage = 0;
-                getTexturePipelineStageAndAccessMask(src.oldState, localSrcStage, barrier.srcAccessMask);
-                getTexturePipelineStageAndAccessMask(src.newState, localDstStage, barrier.dstAccessMask);
+                getTexturePipelineStageAndAccessMask(src.oldState, meshShaderEnabled, localSrcStage, barrier.srcAccessMask);
+                getTexturePipelineStageAndAccessMask(src.newState, meshShaderEnabled, localDstStage, barrier.dstAccessMask);
                 replaceEmptyComputeBarrierSource(src.oldState, localDstStage, localSrcStage);
                 srcStage |= localSrcStage;
                 dstStage |= localDstStage;
 
-                vkImageBarriers.push_back(barrier);
+                vkImageBarriers[i] = barrier;
             }
 
-            if (!vkBufferBarriers.empty() || !vkImageBarriers.empty())
-            {
-                vkCmdPipelineBarrier(
-                    mCommandBuffer,
-                    srcStage,
-                    dstStage,
-                    0,
-                    0, nullptr,
-                    static_cast<uint32_t>(vkBufferBarriers.size()), vkBufferBarriers.data(),
-                    static_cast<uint32_t>(vkImageBarriers.size()), vkImageBarriers.data()
-                );
-            }
+            vkCmdPipelineBarrier(
+                mCommandBuffer,
+                srcStage,
+                dstStage,
+                0,
+                0, nullptr,
+                static_cast<uint32_t>(bufferBarriers.size()), vkBufferBarriers,
+                static_cast<uint32_t>(textureBarriers.size()), vkImageBarriers
+            );
         }
     }
 
@@ -1395,6 +1468,30 @@ namespace hyp::vk
             vkCmdCopyImageToBuffer(mCommandBuffer, vkSrcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vkDstBuffer,
                 static_cast<uint32_t>(vkRegions.size()), vkRegions.data());
         }
+    }
+
+    void CommandList::resetQueriesBackend(const rhi::QueryPool* pool, uint32_t firstQuery, uint32_t queryCount)
+    {
+        vkCmdResetQueryPool(mCommandBuffer, static_cast<const QueryPool*>(pool)->getHandle(), firstQuery, queryCount);
+    }
+
+    void CommandList::writeTimestampBackend(const rhi::QueryPool* pool, uint32_t queryIndex)
+    {
+        vkCmdWriteTimestamp(mCommandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, static_cast<const QueryPool*>(pool)->getHandle(), queryIndex);
+    }
+
+    void CommandList::resolveQueriesBackend(const rhi::QueryPool* pool, uint32_t firstQuery, uint32_t queryCount, const rhi::Buffer* dstBuffer, uint64_t dstOffset)
+    {
+        vkCmdCopyQueryPoolResults(
+            mCommandBuffer,
+            static_cast<const QueryPool*>(pool)->getHandle(),
+            firstQuery,
+            queryCount,
+            static_cast<const Buffer*>(dstBuffer)->getHandle(),
+            dstOffset,
+            sizeof(uint64_t),
+            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT
+        );
     }
 
     void CommandList::beginDebugGroupBackend(HString label, float4 color)

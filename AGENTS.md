@@ -1,43 +1,28 @@
-<!-- gitnexus:start -->
-# GitNexus — Code Intelligence
+## 修改与操作红线
 
-This project is indexed by GitNexus as **HyperEngine** (15609 symbols, 32956 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+- 未经用户明确同意，严禁修改任何文件。报 Bug、抱怨性能、讨论可行性、问“怎么修”或“放在哪改行不行”，都不算修改授权；拿不准时先问，不要擅自改。
+- 修改范围只限于用户明确同意的文件和模块，需要扩大范围时先征求同意。
+- 禁止自行执行 `cmake` 和编译/构建项目；未经用户明确要求，严禁运行任何编译/构建命令或新建测试工程。
+- 未经明确要求，禁止操作用户的桌面、窗口、浏览器，也不要启动或点击任何图形界面程序。需要界面验证时，写明人工操作步骤交给用户。
+- 严禁在项目目录之外发起全盘文件搜索，搜索范围只限于仓库内或明确指定的依赖目录，避免跨盘扫描耗时或误触无关目录。
+- 遇到加密环境导致的读取异常（例如整份文件呈现无意义的二进制字节或完全不可读的密文，而非终端编码导致的局部中文/非 ASCII 字符乱码）时，立即停下来向用户报告，严禁基于密文内容修改或写回文件；若英文代码正常、仅非 ASCII 注释或字符串显示乱码，应先显式以 UTF-8 编码重新读取核对，不要误判为加密。若在并行编译时出现无端乱码报错，先降低并行度重试一次，仍失败再报告。
 
-> If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
+## 文风、命名与注释
 
-## Always Do
+- 保持文风质朴、直白：无论是代码命名、注释还是文档，都必须保证一个没有看过当前对话的人也能直接看懂。
+- 对话中的口语、简称和临时黑话只用于沟通对齐，不能直接写进代码、注释或文档；落盘时必须转换为标准、准确的工程术语。
+- 命名要贴合代码实际做的事，并遵循所在文件或同类代码的现有用词习惯，不要把项目中已有固定含义的专有词拿去指代别的概念。能直接复用的现有函数优先暴露出来，不要为了省事随便套壳；在方案中提出新命名时，必须标明是新增的，并先搜索确认不重名、不冲突。
+- 注释只用来解释“为什么这样写”以及代码依赖的前提条件或外部约束。禁止复述代码字面意思，禁止把试错过程、备选方案、给未来读者的提醒、对话上下文或 AI 相关字眼写进注释。
 
-- **MUST run impact analysis before editing any symbol.** Before modifying a function, class, or method, run `gitnexus_impact({target: "symbolName", direction: "upstream"})` and report the blast radius (direct callers, affected processes, risk level) to the user.
-- **MUST run `gitnexus_detect_changes()` before committing** to verify your changes only affect expected symbols and execution flows.
-- **MUST warn the user** if impact analysis returns HIGH or CRITICAL risk before proceeding with edits.
-- When exploring unfamiliar code, use `gitnexus_query({query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
-- When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `gitnexus_context({name: "symbolName"})`.
+## 问题排查与分析
 
-## Never Do
+- 开展跨模块分析、架构定位或初次接手任务时，先阅读根目录 `README.md` 了解模块边界与成熟度；`Document/Architecture/` 与 `Document/Systems/` 的正式文档需结合其头部状态标注与源码核对，`Document/Archive/` 仅作历史参考，不作为当前代码实现或构建配置的事实依据（以 `CMakeLists.txt` 与实际源码为准）。
+- 不要把用户当新手。用户给出的每一个现象和前提条件都是直接的判断依据：已经被这些条件排除掉的原因，不要再列出来凑数，也不要建议用户去查那些他明显已经看过的界面或信息。
+- 当问题还没有收敛到单一明确原因时，尽量从不同层面（如代码逻辑、状态与生命周期、内存、并发或底层接口）思考可能的原因；对每一个保留下来的猜想，写清楚它成立的条件、触发路径以及怎么验证或排除它。
+- 分析问题时先顺着代码查清楚真实的运行机制，不要直接把用户口头提到的词（比如“默认配置”“某个开关”）当成问题真正所在的位置。当前对话已经读过的代码直接复用，不要重复乱搜。
+- 给出具体调用链、状态变化或参数约束，不写空泛的建议；提出修改方案时，一并说明边界情况、性能开销、线程安全以及可能带来的副作用。
+- 遇到明显违背常理的报错（例如报错行号和实际文件内容对不上、清完缓存重编依然一模一样），不要硬查，直接用一句话总结矛盾点并向用户报告。
 
-- NEVER edit a function, class, or method without first running `gitnexus_impact` on it.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
-- NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
-- NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
+## 架构与设计原则
 
-## Resources
-
-| Resource | Use for |
-|----------|---------|
-| `gitnexus://repo/HyperEngine/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/HyperEngine/clusters` | All functional areas |
-| `gitnexus://repo/HyperEngine/processes` | All execution flows |
-| `gitnexus://repo/HyperEngine/process/{name}` | Step-by-step execution trace |
-
-## CLI
-
-| Task | Read this skill file |
-|------|---------------------|
-| Understand architecture / "How does X work?" | `.claude/skills/gitnexus/gitnexus-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus/gitnexus-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus/gitnexus-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/gitnexus/gitnexus-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/gitnexus/gitnexus-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
-
-<!-- gitnexus:end -->
+- 保持模块职责单一与依赖单向：底层通用组件不应反向依赖上层全局状态、单例或主循环，生命周期应通过显式所有权或参数注入管理；业务调度、限流与完成回调交由上层调度方处理，不混入底层基础设施。

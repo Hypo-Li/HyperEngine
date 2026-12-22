@@ -12,6 +12,7 @@
         "shader-slang",
         "glm",
         "nlohmann-json",
+        "nethost",
         "stb",
         "tinyexr",
         "tinygltf",
@@ -24,11 +25,20 @@
         "xxhash",
         "zstd",
         {
+            "name": "curl",
+            "features": ["http2"]
+        },
+        {
             "name": "libuuid",
             "platform": "linux"
         },
         "libwebp",
         "miniz",
+        "tinyxml2",
+        {
+            "name": "tiff",
+            "default-features": false
+        },
         "freetype",
         "harfbuzz",
         {
@@ -45,8 +55,8 @@
     ],
     "features": {
         "python-bindings": {
-            "description": "PyHyperEngine 的 Python 绑定, 需要编译 python3, 比较慢",
-            "dependencies": [ "python3", "pybind11" ]
+            "description": "PythonBinding 的 Python 绑定, 需要编译 python3, 比较慢",
+            "dependencies": [ "python3", "pybind11", { "name": "cpp-httplib", "default-features": false } ]
         }
     },
     "overrides": [

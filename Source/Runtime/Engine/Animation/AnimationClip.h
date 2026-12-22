@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Animation.h"
 
 #include <vector>
@@ -25,7 +26,7 @@ namespace hyp
 
     // 按骨骼名字绑定, 不是 Skeleton 里的 index——同一份 Track 可以在骨骼命名一致的
     // 不同 Skeleton 之间直接复用, 具体对应第几根骨骼由播放时现查现存, 不固化在这里。
-    struct BoneTrack
+    struct HYP_API BoneTrack
     {
         HString boneName;
         std::vector<PositionKey> positionKeys;
@@ -39,7 +40,7 @@ namespace hyp
         void sample(float time, float3& outPosition, Quaternion& outRotation, float3& outScale) const;
     };
 
-    class AnimationClip : public Animation
+    class HYP_API AnimationClip : public Animation
     {
         REFLECT_CLASS(AnimationClip)
     public:
@@ -86,9 +87,9 @@ namespace hyp
         std::vector<BoneTrack> mTracks;
     };
 
-    template <> Type* Reflection::createType<PositionKey>();
-    template <> Type* Reflection::createType<RotationKey>();
-    template <> Type* Reflection::createType<ScaleKey>();
-    template <> Type* Reflection::createType<BoneTrack>();
-    template <> Type* Reflection::createType<AnimationClip>();
+    template <> HYP_API Type* Reflection::createType<PositionKey>();
+    template <> HYP_API Type* Reflection::createType<RotationKey>();
+    template <> HYP_API Type* Reflection::createType<ScaleKey>();
+    template <> HYP_API Type* Reflection::createType<BoneTrack>();
+    template <> HYP_API Type* Reflection::createType<AnimationClip>();
 }

@@ -105,11 +105,12 @@ namespace hyp
     Component* Entity::addComponent(Class* clazz)
     {
         assert(clazz && clazz->isDerivedFrom(Component::staticClass()));
-        TRef<Object> componentObject = createObject(clazz, this);
-        TRef<Component> newComponent = static_cast<Component*>(componentObject.get());
+        Object* componentObject = createObject(clazz, this);
+        Component* newComponent = static_cast<Component*>(componentObject);
         mComponents.emplace_back(newComponent);
         if (Scene* scene = getScene())
             scene->registerComponent(newComponent);
+        markChanged();
         return newComponent;
     }
 
@@ -126,16 +127,17 @@ namespace hyp
         mComponents.emplace_back(component);
         if (Scene* scene = getScene())
             scene->registerComponent(component);
+        markChanged();
     }
 
     Component* Entity::getComponent(Class* clazz, Guid guid) const
     {
-        for (const TRef<Component>& component : mComponents)
+        for (Component* const& component : mComponents)
         {
             if (!component->getClass()->isDerivedFrom(clazz))
                 continue;
             if (!guid.isValid() || component->getGuid() == guid)
-                return component.get();
+                return component;
         }
         return nullptr;
     }
@@ -148,6 +150,7 @@ namespace hyp
             if (Scene* scene = getScene())
                 scene->unregisterComponent(component);
             mComponents.erase(it);
+            markChanged();
             return true;
         }
         return false;
@@ -155,19 +158,20 @@ namespace hyp
 
     size_t Entity::getComponentIndex(const Component* component) const
     {
-        auto it = std::find_if(mComponents.begin(), mComponents.end(), [component](const TRef<Component>& ref) { return ref.get() == component; });
+        auto it = std::find_if(mComponents.begin(), mComponents.end(), [component](Component* const& ref) { return ref == component; });
         return it != mComponents.end() ? static_cast<size_t>(it - mComponents.begin()) : Scene::kInvalidIndex;
     }
 
     bool Entity::moveComponent(Component* component, size_t index)
     {
-        auto it = std::find_if(mComponents.begin(), mComponents.end(), [component](const TRef<Component>& ref) { return ref.get() == component; });
+        auto it = std::find_if(mComponents.begin(), mComponents.end(), [component](Component* const& ref) { return ref == component; });
         if (it == mComponents.end())
             return false;
 
-        TRef<Component> self = std::move(*it);
+        Component* self = std::move(*it);
         mComponents.erase(it);
         mComponents.insert(mComponents.begin() + std::min(index, mComponents.size()), std::move(self));
+        markChanged();
         return true;
     }
 
@@ -180,6 +184,7 @@ namespace hyp
                 scene->unregisterComponent(component);
         }
         mComponents.clear();
+        markChanged();
     }
 
     void Entity::setMobility(Mobility mobility)
@@ -188,8 +193,9 @@ namespace hyp
             return;
 
         mMobility = mobility;
-        for (TRef<Component>& component : mComponents)
+        for (Component*& component : mComponents)
             component->onMobilityChanged(mobility);
+        markChanged();
     }
 
     void Entity::setVisible(bool visible)
@@ -197,12 +203,47 @@ namespace hyp
         if (mVisible == visible)
             return;
 
+        const bool wasVisible = isEffectivelyVisible();
         mVisible = visible;
-        for (TRef<Component>& component : mComponents)
+        const bool nowVisible = isEffectivelyVisible();
+        if (wasVisible != nowVisible)
+            notifyVisibilityChanged(nowVisible);
+        markChanged();
+    }
+
+    void Entity::setVisibleInEditor(bool visible)
+    {
+        if (mVisibleInEditor == visible)
+            return;
+
+        const bool wasVisible = isEffectivelyVisible();
+        mVisibleInEditor = visible;
+        const bool nowVisible = isEffectivelyVisible();
+        if (wasVisible != nowVisible)
+            notifyVisibilityChanged(nowVisible);
+        markChanged();
+    }
+
+    bool Entity::isEffectivelyVisible() const noexcept
+    {
+        const Scene* scene = getScene();
+        return mVisible && (mVisibleInEditor || (scene && scene->getPlayState() != PlayState::Stopped));
+    }
+
+    void Entity::notifyVisibilityChanged(bool visible)
+    {
+        for (Component*& component : mComponents)
         {
             if (component->getState() == Component::State::Registered)
                 component->onVisibilityChanged(visible);
         }
+    }
+
+    void Entity::markChanged() noexcept
+    {
+        ++mChangeVersion;
+        if (Scene* scene = getScene())
+            scene->markChanged();
     }
 
     void Entity::finalizeCopy()
@@ -217,7 +258,7 @@ namespace hyp
 
     void Entity::finalizeLoad()
     {
-        // 跟 finalizeCopy() 要补的东西不一样: mEntities/mExistingNames 那一半是 Scene 自己
+        // 跟 finalizeCopy() 要补的东西不一样: mEntities/mEntityByName 那一半是 Scene 自己
         // 的反射属性/收尾工作(见 Scene::finalizeLoad()), 这个 Entity 已经天然是 mEntities
         // 里的一个元素, 不需要(也不该)再调 Scene::registerEntity() 那整个方法, 否则会被
         // 重复塞进 mEntities。这里只补组件注册这一半——mState 不是反射属性, 反序列化出来的
@@ -229,23 +270,15 @@ namespace hyp
         if (Scene* scene = getScene())
         {
             for (const auto& component : mComponents)
-                scene->registerComponent(component.get());
+                scene->registerComponent(component);
         }
-    }
-
-    template <> Type* Reflection::createType<Mobility>()
-    {
-        auto e = new TEnumeration<Mobility>("Mobility");
-        e->addValue("Static", Mobility::Static);
-        e->addValue("Dynamic", Mobility::Dynamic);
-        return e;
     }
 
     template <> Type* Reflection::createType<Entity>()
     {
         auto c = new TClass<Entity>("Entity");
         c->addProperty("Name", &Entity::mName);
-        c->addProperty("Transform", &Entity::mTransform, CopyPolicy::Deep);
+        c->addProperty("Transform", &Entity::mTransform, CopyPolicy::Deep)->addAttribute(attr::AssetPicker{});
         c->addProperty("Components", &Entity::mComponents, CopyPolicy::Deep);
         c->addProperty("Mobility", &Entity::mMobility);
         c->addProperty("Visible", &Entity::mVisible);

@@ -1,7 +1,7 @@
 #pragma once
 #include <imgui.h>
 
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 #include <optional>
 #include <string>
@@ -56,6 +56,14 @@ namespace hyp::ed
             mOpen = open;
         }
 
+        bool isVisible() const noexcept
+        {
+            return mVisible;
+        }
+
+        // 所属标签页被切走或关闭时由宿主调用, 把可见性收口为 false 并触发 onVisibilityChanged()。
+        void notifyDeactivated();
+
         bool isFocused() const noexcept
         {
             return mFocused;
@@ -80,10 +88,20 @@ namespace hyp::ed
             mShowCloseButton = show;
         }
 
+        // 常驻停靠窗口重新出现时保留停靠节点原有的活动标签。
+        void setNoFocusOnAppearing(bool enabled) noexcept
+        {
+            if (enabled)
+                mFlags |= ImGuiWindowFlags_NoFocusOnAppearing;
+            else
+                mFlags &= ~ImGuiWindowFlags_NoFocusOnAppearing;
+        }
+
     protected:
         EditorWindow(std::string title, std::string id, ImGuiWindowFlags flags = ImGuiWindowFlags_None);
 
         virtual void onDraw() = 0;
+        virtual void onVisibilityChanged() {}
 
         void setFlags(ImGuiWindowFlags flags)
         {
@@ -99,6 +117,7 @@ namespace hyp::ed
         void setIcon(const char* icon);
 
     private:
+        void updateVisible(bool visible);
         void rebuildLabel();
 
         std::string mTitle;
@@ -106,6 +125,7 @@ namespace hyp::ed
         std::string mId;
         std::string mLabel;
         bool mOpen = true;
+        bool mVisible = false;
         bool mFocused = false;
         bool mHovered = false;
         bool mShowCloseButton = false;

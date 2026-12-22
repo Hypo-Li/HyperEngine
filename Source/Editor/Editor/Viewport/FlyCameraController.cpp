@@ -1,8 +1,6 @@
 #include "FlyCameraController.h"
 #include "EditorCamera.h"
 
-#include <Core/Common/LogSystem.h>
-
 #include <Engine/Context.h>
 #include <Engine/Input/InputSystem.h>
 
@@ -31,10 +29,27 @@ namespace hyp::ed
         constexpr float kSpeedScrollDownFactor = 0.9f;
         constexpr float kMinMoveSpeed = 0.00001f;
         constexpr float kMaxMoveSpeed = 10000.0f;
+
+        // 对应 UE FCameraControllerConfig::MovementVelocityDampingAmount 的默认值, 单位 1/s
+        constexpr float kMoveDamping = 10.0f;
+        constexpr float kMaxDampingPerFrame = 0.75f;
+        constexpr float kMaxDeltaTime = 1.0f;
+        // UE 的 KINDA_SMALL_NUMBER(1e-4 cm/s) 换算成 m/s
+        constexpr float kStopSpeed = 1e-6f;
     }
 
-    void FlyCameraController::tick(EditorCamera& camera, const ViewportInput& input, float deltaTime)
+    void FlyCameraController::stepVelocity(const float3& acceleration, float deltaTime)
     {
+        mVelocity += acceleration * deltaTime;
+        mVelocity -= mVelocity * std::clamp(kMoveDamping * deltaTime, 0.0f, kMaxDampingPerFrame);
+        if (glm::dot(mVelocity, mVelocity) < kStopSpeed * kStopSpeed)
+            mVelocity = float3(0.0f);
+    }
+
+    void FlyCameraController::onTick(EditorCamera& camera, Scene&, const ViewportInput& input, float deltaTime)
+    {
+        deltaTime = std::min(deltaTime, kMaxDeltaTime);
+
         // 只有从视口内部开始的按键才捕获; 从标题栏/Dock 标签开始的拖拽即使后来经过
         // 视口也不会中途激活相机。捕获后允许光标移出视口, 直到对应按键释放。
         if (input.hovered)
@@ -87,6 +102,10 @@ namespace hyp::ed
         if (!lookActive)
         {
             mJustActivatedLastFrame = false;
+            if (glm::dot(mVelocity, mVelocity) > 0.0f)
+            {
+                stepVelocity(float3(0.0f), deltaTime);                camera.setPosition(camera.getPosition() + double3(mVelocity) * double(deltaTime));
+            }
             return;
         }
 
@@ -111,7 +130,6 @@ namespace hyp::ed
                 std::abs(input.scrollY)
             );
             mMoveSpeed = std::clamp(mMoveSpeed * factor, kMinMoveSpeed, kMaxMoveSpeed);
-            LOG_INFO("FlyCameraController: move speed = {:.3f}", mMoveSpeed);
         }
 
         float yawRad = glm::radians(mYaw);
@@ -124,16 +142,18 @@ namespace hyp::ed
         ));
         float3 right = glm::normalize(glm::cross(forward, kWorldUp));
 
-        double3 position = camera.getPosition();
-        float speed = mMoveSpeed * deltaTime;
-        if (input.moveForward) position += double3(forward) * double(speed);
-        if (input.moveBackward) position -= double3(forward) * double(speed);
-        if (input.moveRight) position += double3(right) * double(speed);
-        if (input.moveLeft) position -= double3(right) * double(speed);
-        if (input.moveUp) position += double3(kWorldUp) * double(speed);
-        if (input.moveDown) position -= double3(kWorldUp) * double(speed);
+        float3 impulse(0.0f);
+        if (input.moveForward) impulse += forward;
+        if (input.moveBackward) impulse -= forward;
+        if (input.moveRight) impulse += right;
+        if (input.moveLeft) impulse -= right;
+        if (input.moveUp) impulse += kWorldUp;
+        if (input.moveDown) impulse -= kWorldUp;
+
+        // 稳态速度 = 加速度 / 阻尼 = mMoveSpeed
+        stepVelocity(impulse * (mMoveSpeed * kMoveDamping), deltaTime);
 
         camera.setOrientation(forward, kWorldUp);
-        camera.setPosition(position);
+        camera.setPosition(camera.getPosition() + double3(mVelocity) * double(deltaTime));
     }
 }

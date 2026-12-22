@@ -11,7 +11,7 @@
 #include "ScreenProbeCommon.slang"
 
 [[vk::binding(0, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(1, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -78,7 +78,7 @@ void ComputeMain(uint3 groupID : SV_GroupID, uint3 groupThreadID : SV_GroupThrea
     if (deviceZ == 0.0)
         return;
 
-    uint2 gbufferA = GbufferAImage[screenPosition];
+    float4 gbufferA = GbufferAImage[screenPosition];
     float4 gbufferB = GbufferBImage[screenPosition];
     ShadingModel shadingModel;
     bool hasAnisotropy;
@@ -89,7 +89,7 @@ void ComputeMain(uint3 groupID : SV_GroupID, uint3 groupThreadID : SV_GroupThrea
     float2 uv = (float2(screenPosition) + 0.5) * uViewData.resolution.zw;
     float sampleDepth = screenProbeLinearDepth(deviceZ, uViewData);
     float3 sampleViewPosition = screenProbeViewPositionAtDepth(uv, sampleDepth, uViewData);
-    float3 normalWS = decodeGBufferNormal(gbufferA.r);
+    float3 normalWS = decodeGBufferNormal(gbufferA);
     float3 sampleViewNormal = mul(normalWS, uViewData.worldToViewRot);
 
     UniformProbeCorners corners = getUniformProbeCorners(

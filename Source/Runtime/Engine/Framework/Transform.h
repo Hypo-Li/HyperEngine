@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <Core/Common/HString.h>
 #include <Core/Math/Vector.h>
 #include <Core/Math/Quaternion.h>
@@ -23,7 +24,7 @@ namespace hyp
         virtual bool getSocketWorldTransform(HString socketName, double3& outPosition, Quaternion& outRotation, float3& outScale) const = 0;
     };
 
-    class Transform : public Object
+    class HYP_API Transform : public Object
     {
         REFLECT_CLASS(Transform)
     public:
@@ -64,6 +65,10 @@ namespace hyp
         Quaternion getWorldRotation() const noexcept;
 
         float3 getWorldRotationEuler() const noexcept;
+
+        static float3 quaternionToEulerAnglesZXY(Quaternion quaternion) noexcept;
+
+        static Quaternion eulerAnglesZXYToQuaternion(float3 eulerAngles) noexcept;
 
         float3 getWorldScale() const noexcept;
 
@@ -118,9 +123,9 @@ namespace hyp
 
         float3 getWorldRightVector() const noexcept;
 
-        uint32_t getVersion() const noexcept
+        uint32_t getChangeVersion() const noexcept
         {
-            return mVersion;
+            return mChangeVersion;
         }
 
         // 子节点侧: 非空时, 这个 Transform 在合成世界变换时会优先问 mParent->mSocketProvider
@@ -175,10 +180,6 @@ namespace hyp
 
         void removeChildInternal(Transform* child);
 
-        static float3 quaternionToEulerAnglesZXY(Quaternion quaternion) noexcept;
-
-        static Quaternion eulerAnglesZXYToQuaternion(float3 eulerAngles) noexcept;
-
     private:
         mutable double3 mLocalPosition{ 0, 0, 0 };
         mutable Quaternion mLocalRotation{ 1, 0, 0, 0 };
@@ -201,7 +202,7 @@ namespace hyp
         // 序列化出来的新 Transform 始终从 nullptr 开始, 等对应组件 onRegister() 时自己补上
         ISocketProvider* mSocketProvider = nullptr;
 
-        uint32_t mVersion = 0;
+        uint32_t mChangeVersion = 0;
     };
 
     struct ITransformListener
@@ -209,5 +210,5 @@ namespace hyp
         virtual void onTransformUpdate(const Transform& transform) = 0;
     };
 
-    template <> Type* Reflection::createType<Transform>();
+    template <> HYP_API Type* Reflection::createType<Transform>();
 }

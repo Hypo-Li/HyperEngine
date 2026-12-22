@@ -20,14 +20,7 @@
 #include "../Common/MeshShapeCard.slang"
 #include "../Common/SparseDistanceField.slang"
 #include "GlobalDistanceFieldObjectGrid.slang"
-
-// 跟 hyp::kGlobalDistanceFieldCascadeCount/kGlobalDistanceFieldBricksPerAxis/
-// kGlobalDistanceFieldInnermostHalfExtent/kGlobalDistanceFieldInfluenceRangeInVoxels
-// (GlobalDistanceField.h)必须保持一致
-static const int kGlobalDistanceFieldCascadeCount = 4;
-static const int kGlobalDistanceFieldBricksPerAxis = 36;
-static const float kGlobalDistanceFieldInnermostHalfExtent = 25.0;
-static const float kGlobalDistanceFieldInfluenceRangeInVoxels = 4.0;
+#include "GlobalDistanceFieldState.slang"
 
 // 跟 hyp::kGlobalDistanceFieldInvalidCardRangeSlotBase(GlobalDistanceField.h)必须保持一致
 static const uint kGlobalDistanceFieldInvalidCardRangeSlotBase = 0xFFFFFFFFu;
@@ -40,55 +33,6 @@ static const float kGlobalDistanceFieldExpandSurfaceScale = 1.0;
 
 // MeshInstanceData 结构体定义在 Common/Binding.slang 里(跟 InstanceData/LightData 放在
 // 一起, 不是 GDF 专属的东西)——Object Grid 存的 meshInstanceIndex 就是那张表的下标
-
-// 单个 cascade 的几何信息——中心用 WorldCoord(不是 float3), 跟这个引擎的大世界坐标方案
-// 保持一致(cascade 中心可能离世界原点很远)。调用方组一个 4 个元素的数组传进来(不是绑定,
-// 这几个函数不持有自己的 bind group, 数据来源交给调用方)——可以直接用下面的
-// globalDistanceFieldCascadeInfoAtIndex() 从相机当前位置精确重建, 不需要额外的 buffer/
-// push constant
-struct GlobalDistanceFieldCascadeInfo
-{
-    WorldCoord center;
-    float halfExtent;
-};
-
-float globalDistanceFieldCellSize(GlobalDistanceFieldCascadeInfo cascade)
-{
-    return (2.0 * cascade.halfExtent) / float(kGlobalDistanceFieldBricksPerAxis);
-}
-
-// 半个体素的边长, 不是一整个——等价于 UE 的 ClipmapVoxelExtent(halfExtent * GlobalVolumeTexelSize,
-// GlobalDistanceFieldUtils.ush), UE 侧所有"按体素算"的容差都以它为单位
-float globalDistanceFieldVoxelExtent(GlobalDistanceFieldCascadeInfo cascade)
-{
-    return cascade.halfExtent / float(kGlobalDistanceFieldBricksPerAxis * kSparseUniqueBrickSize);
-}
-
-// 从相机当前位置精确重建第 cascadeIndex 级 cascade 的几何信息, 不需要调用方传任何 cascade
-// 专属数据——halfExtent 是编译期能推的公式(kGlobalDistanceFieldInnermostHalfExtent *
-// 2^cascadeIndex), center 靠 worldCoordGridSnapDelta() 在 GPU 上精确复现
-// hyp::SceneProxy::update() 里 "snappedCenter = round(cameraWorldPos / cellSize)
-// * cellSize" 那条对齐规则(相机移动没跨过一整格之前, 这里算出来的结果和 CPU 端存的
-// cascade.center 保持一致, 不会因为在 GPU 上用 float 重算就跟合成阶段用的网格错位——
-// 具体怎么在大世界坐标下精确取整见 WorldCoordinate.slang::worldCoordGridSnapDelta 的注释)
-GlobalDistanceFieldCascadeInfo globalDistanceFieldCascadeInfoAtIndex(WorldCoord cameraOrigin, uint cascadeIndex)
-{
-    GlobalDistanceFieldCascadeInfo info;
-    info.halfExtent = kGlobalDistanceFieldInnermostHalfExtent * float(1u << cascadeIndex);
-
-    float cellSize = (2.0 * info.halfExtent) / float(kGlobalDistanceFieldBricksPerAxis);
-    float3 delta = worldCoordGridSnapDelta(cameraOrigin, cellSize);
-
-    info.center.tile = cameraOrigin.tile;
-    info.center.offset = cameraOrigin.offset - delta;
-    return info;
-}
-
-uint globalDistanceFieldLayerIndirectionOffset(uint cascadeIndex, bool isDynamicLayer)
-{
-    uint layerGlobalIndex = cascadeIndex * 2u + (isDynamicLayer ? 1u : 0u);
-    return layerGlobalIndex * uint(kGlobalDistanceFieldBricksPerAxis * kGlobalDistanceFieldBricksPerAxis * kGlobalDistanceFieldBricksPerAxis);
-}
 
 // 找到从 worldPos 出发、分辨率最高但仍然"离边界至少还有一个体素余量"的那一级 cascade——
 // 照抄 UE ComputeGlobalDistanceFieldClipmapIndex 的选择逻辑(Common.ush::
@@ -160,7 +104,7 @@ float sampleGlobalDistanceFieldCascade(
         int3(0),
         int3(kGlobalDistanceFieldBricksPerAxis - 1)
     );
-    uint cellIndex = (uint(cellCoord.z) * uint(kGlobalDistanceFieldBricksPerAxis) + uint(cellCoord.y)) * uint(kGlobalDistanceFieldBricksPerAxis) + uint(cellCoord.x);
+    uint cellIndex = globalDistanceFieldCellLinearIndex(cascade, cellCoord);
 
     uint slot = gdfIndirection[layerIndirectionOffset + cellIndex];
     if (slot == kInvalidSparseBrickIndex)
@@ -399,7 +343,7 @@ GlobalDistanceFieldResolveResult resolveGlobalDistanceFieldHit(
         int3(0),
         int3(kGlobalDistanceFieldBricksPerAxis - 1)
     );
-    uint cellIndex = (uint(cellCoord.z) * uint(kGlobalDistanceFieldBricksPerAxis) + uint(cellCoord.y)) * uint(kGlobalDistanceFieldBricksPerAxis) + uint(cellCoord.x);
+    uint cellIndex = globalDistanceFieldCellLinearIndex(cascade, cellCoord);
 
     // 动态层的 Object Grid 在合成时已经并入了静态层同一格的候选
     uint slot = gdfIndirection[dynamicLayerOffset + cellIndex];
@@ -571,7 +515,7 @@ GlobalDistanceFieldResolveResult resolveMdfHit(
         int3(0),
         int3(kGlobalDistanceFieldBricksPerAxis - 1)
     );
-    uint cellIndex = (uint(cellCoord.z) * uint(kGlobalDistanceFieldBricksPerAxis) + uint(cellCoord.y)) * uint(kGlobalDistanceFieldBricksPerAxis) + uint(cellCoord.x);
+    uint cellIndex = globalDistanceFieldCellLinearIndex(cascade, cellCoord);
 
     uint slot = gdfIndirection[dynamicLayerOffset + cellIndex];
     if (slot == kInvalidSparseBrickIndex)
@@ -767,7 +711,7 @@ GlobalDistanceFieldResolveResult traceMeshSDFNearField(
             int3(floor((posRel + cascade.halfExtent) / cellSize)),
             int3(0),
             int3(kGlobalDistanceFieldBricksPerAxis - 1));
-        uint cellIndex = (uint(cellCoord.z) * uint(kGlobalDistanceFieldBricksPerAxis) + uint(cellCoord.y)) * uint(kGlobalDistanceFieldBricksPerAxis) + uint(cellCoord.x);
+        uint cellIndex = globalDistanceFieldCellLinearIndex(cascade, cellCoord);
         uint slot = gdfIndirection[layerOffset + cellIndex];
 
         if (slot != kInvalidSparseBrickIndex)

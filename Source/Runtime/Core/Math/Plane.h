@@ -8,11 +8,11 @@ namespace hyp
     {
     public:
         TPlane() = default;
-        TPlane(const float3& normal, T distance) : mNormal(normal), mDistance(distance)
+        TPlane(const TVector3<T>& normal, T distance) : mNormal(normal), mDistance(distance)
         {
         }
 
-        const float3& getNormal() const noexcept
+        const TVector3<T>& getNormal() const noexcept
         {
             return mNormal;
         }
@@ -23,7 +23,7 @@ namespace hyp
         }
 
     private:
-        float3 mNormal;
+        TVector3<T> mNormal;
         T mDistance;
     };
 

@@ -33,7 +33,7 @@ Texture2D<float2> SceneHZB;
 DepthTexture2D SceneDepth;
 
 [[vk::binding(1, 2)]]
-Texture2D<uint2> GBufferA;
+Texture2D<float4> GBufferA;
 
 [[vk::binding(2, 2)]]
 SamplerState PointClampSampler;
@@ -293,7 +293,7 @@ float4 fragmentMainImpl(float4 svPosition)
     // 安全正值避免 linearDepthFromDeviceZ 出 Inf/NaN 污染到相邻像素的导数, 函数末尾统一处理
     bool isSky = deviceZ <= 0.0;
     float sceneDepth = linearDepthFromDeviceZ(max(deviceZ, 1e-6), uViewData);
-    float3 worldNormal = decodeGBufferNormal(GBufferA[coord].x);
+    float3 worldNormal = decodeGBufferNormal(GBufferA[coord]);
 
     float2 uv = (float2(coord) + 0.5) * uViewData.resolution.zw;
 #endif

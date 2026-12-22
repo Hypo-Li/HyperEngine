@@ -21,7 +21,7 @@ namespace hyp
         auto observeTexture = [this](Texture* texture)
         {
             if (!texture || std::find_if(mTextures.begin(), mTextures.end(),
-                [texture](const TRef<Texture>& observed) { return observed.get() == texture; }) != mTextures.end())
+                [texture](Texture* const& observed) { return observed == texture; }) != mTextures.end())
                 return;
 
             texture->addListener(this);
@@ -30,7 +30,7 @@ namespace hyp
         auto observeFont = [this](Font* font)
         {
             if (!font || std::find_if(mFonts.begin(), mFonts.end(),
-                [font](const TRef<Font>& observed) { return observed.get() == font; }) != mFonts.end())
+                [font](Font* const& observed) { return observed == font; }) != mFonts.end())
                 return;
 
             font->addListener(this);
@@ -42,19 +42,19 @@ namespace hyp
             switch (value.getType())
             {
             case MaterialParameterType::Texture_2D:
-                observeTexture(value.get<SampledTexture2D>().texture.get());
+                observeTexture(value.get<SampledTexture2D>().texture);
                 break;
             case MaterialParameterType::Texture_2D_Array:
-                observeTexture(value.get<SampledTexture2DArray>().texture.get());
+                observeTexture(value.get<SampledTexture2DArray>().texture);
                 break;
             case MaterialParameterType::Texture_3D:
-                observeTexture(value.get<SampledTexture3D>().texture.get());
+                observeTexture(value.get<SampledTexture3D>().texture);
                 break;
             case MaterialParameterType::Texture_Cube:
-                observeTexture(value.get<SampledTextureCube>().texture.get());
+                observeTexture(value.get<SampledTextureCube>().texture);
                 break;
             case MaterialParameterType::Font:
-                observeFont(value.get<SampledFont>().font.get());
+                observeFont(value.get<SampledFont>().font);
                 break;
             default:
                 break;
@@ -74,11 +74,11 @@ namespace hyp
 
     void MaterialResourceObserver::clear()
     {
-        for (TRef<Texture>& texture : mTextures)
+        for (Texture*& texture : mTextures)
             texture->removeListener(this);
         mTextures.clear();
 
-        for (TRef<Font>& font : mFonts)
+        for (Font*& font : mFonts)
             font->removeListener(this);
         mFonts.clear();
     }

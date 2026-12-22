@@ -1,10 +1,11 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <Core/Object/Object.h>
 
 namespace hyp
 {
     // 不含任何 Jolt 类型, 由 PhysicsScene 负责翻译成 Jolt 的 Body/Shape 设置。
-    class PhysicsMaterial : public Object
+    class HYP_API PhysicsMaterial : public Object
     {
         REFLECT_CLASS(PhysicsMaterial)
     public:
@@ -78,6 +79,6 @@ namespace hyp
         CombineMode mRestitutionCombine = CombineMode::Average;
     };
 
-    template <> Type* Reflection::createType<PhysicsMaterial>();
-    template <> Type* Reflection::createType<PhysicsMaterial::CombineMode>();
+    template <> HYP_API Type* Reflection::createType<PhysicsMaterial>();
+    template <> HYP_API Type* Reflection::createType<PhysicsMaterial::CombineMode>();
 }

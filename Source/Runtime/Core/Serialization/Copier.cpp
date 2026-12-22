@@ -4,7 +4,7 @@
 
 namespace hyp
 {
-    Object* Copier::copy(Object* original, Object* newOwner)
+    Object* Copier::allocate(Object* original, Object* newOwner)
     {
         if (!original)
             return nullptr;
@@ -13,9 +13,9 @@ namespace hyp
         return mContext.findCopy(original);
     }
 
-    void Copier::finalizeAll()
+    void Copier::copy()
     {
-        // takeNewlyAllocated() 只应该在这里调一次——只要 finalizeAll() 本身只调一次(它的
+        // takeNewlyAllocated() 只应该在这里调一次——只要 copy() 本身只调一次(它的
         // 公开约定), 这一份就是本次操作分配过的全部对象, 用同一份列表先 populate 一遍、
         // 再 finalizeCopy() 一遍。
         std::span<Object* const> allocated = mContext.takeNewlyAllocated();
@@ -199,9 +199,9 @@ namespace hyp
         }
         case Special::Case::StdString:
         case Special::Case::HypHString:
-        case Special::Case::BulkData:
+        case Special::Case::HypBulkData:
             break; // 叶子类型, 不含 Object 引用
-        case Special::Case::HypSoftRef:
+        case Special::Case::HypObjSoftRef:
             // 软引用永远不拥有目标, 不需要在扫描阶段为目标分配副本——即使属性声明的
             // policy 是 Deep, 填充阶段也只按 Shallow 语义处理(见 copyContainerContent)
             break;
@@ -214,7 +214,7 @@ namespace hyp
         {
             if (property->getCopyPolicy() == CopyPolicy::Ignore)
                 continue;
-            copyProperty(property, original, copy, copy);
+            copyProperty(property, original, copy);
         }
 
         // 和 postLoad 对称: 只保证"这个对象自己的数据"有效, 不对其它对象(包括它引用的对象)
@@ -222,7 +222,7 @@ namespace hyp
         copy->postCopy();
     }
 
-    void Copier::copyProperty(Property* property, const void* srcInstance, void* dstInstance, Object* newOwner)
+    void Copier::copyProperty(Property* property, const void* srcInstance, void* dstInstance)
     {
         Type* declaredType = property->getDeclaredType();
 
@@ -237,22 +237,23 @@ namespace hyp
         if (declaredType->getKind() == Type::Kind::Class)
         {
             Object* originalRef = *static_cast<Object* const*>(property->getValuePtr(srcInstance));
-            Object* resolvedRef = resolveReference(originalRef, property->getCopyPolicy(), newOwner);
+            Object* resolvedRef = resolveReference(originalRef, property->getCopyPolicy());
             property->setRawValue(dstInstance, &resolvedRef);
             return;
         }
 
-        // Structure 或者含 Object 引用的容器: 下探处理, 目标位置是这个属性在 dstInstance
-        // 里的实际存储
+        std::vector<uint8_t> scratch(declaredType->getSize());
+        declaredType->construct(scratch.data());
         copyContainerContent(
             declaredType,
             property->getCopyPolicy(),
             property->getValuePtr(srcInstance),
-            property->getValuePtr(dstInstance),
-            newOwner);
+            scratch.data());
+        property->setRawValue(dstInstance, scratch.data());
+        declaredType->destruct(scratch.data());
     }
 
-    void Copier::copyContainerContent(Type* type, CopyPolicy policy, const void* src, void* dst, Object* newOwner)
+    void Copier::copyContainerContent(Type* type, CopyPolicy policy, const void* src, void* dst)
     {
         if (type->getKind() == Type::Kind::Structure)
         {
@@ -261,7 +262,7 @@ namespace hyp
             {
                 if (property->getCopyPolicy() == CopyPolicy::Ignore)
                     continue;
-                copyProperty(property, src, dst, newOwner);
+                copyProperty(property, src, dst);
             }
             return;
         }
@@ -280,7 +281,7 @@ namespace hyp
             size_t count = array->getElementCount();
             for (size_t i = 0; i < count; ++i)
             {
-                copySlot(elementType, policy, array->getElementPtr(src, i), newOwner,
+                copySlot(elementType, policy, array->getElementPtr(src, i),
                     [&](const void* value) { array->setElement(dst, i, value); });
             }
             break;
@@ -291,7 +292,7 @@ namespace hyp
             Type* elementType = list->getElementType();
             for (const void* elementPtr : list->getElementPtrs(src))
             {
-                copySlot(elementType, policy, elementPtr, newOwner,
+                copySlot(elementType, policy, elementPtr,
                     [&](const void* value) { list->addElement(dst, value); });
             }
             break;
@@ -302,7 +303,7 @@ namespace hyp
             Type* elementType = set->getElementType();
             for (const void* elementPtr : set->getElementPtrs(src))
             {
-                copySlot(elementType, policy, elementPtr, newOwner,
+                copySlot(elementType, policy, elementPtr,
                     [&](const void* value) { set->insertElement(dst, value); });
             }
             break;
@@ -313,7 +314,7 @@ namespace hyp
             Type* elementType = set->getElementType();
             for (const void* elementPtr : set->getElementPtrs(src))
             {
-                copySlot(elementType, policy, elementPtr, newOwner,
+                copySlot(elementType, policy, elementPtr,
                     [&](const void* value) { set->insertElement(dst, value); });
             }
             break;
@@ -326,7 +327,7 @@ namespace hyp
             vector->resize(dst, count);
             for (size_t i = 0; i < count; ++i)
             {
-                copySlot(elementType, policy, vector->getElementPtr(src, i), newOwner,
+                copySlot(elementType, policy, vector->getElementPtr(src, i),
                     [&](const void* value) { vector->setElement(dst, i, value); });
             }
             break;
@@ -340,7 +341,7 @@ namespace hyp
                 break;
             }
             Type* valueType = optional->getValueType();
-            copySlot(valueType, policy, optional->getValuePtr(src), newOwner,
+            copySlot(valueType, policy, optional->getValuePtr(src),
                 [&](const void* value) { optional->setValue(dst, value); });
             break;
         }
@@ -357,10 +358,10 @@ namespace hyp
             std::vector<const void*> values = map->getValuePtrs(src);
             for (size_t i = 0; i < keys.size(); ++i)
             {
-                copySlot(keyType, policy, keys[i], newOwner,
+                copySlot(keyType, policy, keys[i],
                     [&](const void* finalKey)
                     {
-                        copySlot(valueType, policy, values[i], newOwner,
+                        copySlot(valueType, policy, values[i],
                             [&](const void* finalValue) { map->insertKeyValuePair(dst, finalKey, finalValue); });
                     });
             }
@@ -375,10 +376,10 @@ namespace hyp
             std::vector<const void*> values = map->getValuePtrs(src);
             for (size_t i = 0; i < keys.size(); ++i)
             {
-                copySlot(keyType, policy, keys[i], newOwner,
+                copySlot(keyType, policy, keys[i],
                     [&](const void* finalKey)
                     {
-                        copySlot(valueType, policy, values[i], newOwner,
+                        copySlot(valueType, policy, values[i],
                             [&](const void* finalValue) { map->insertKeyValuePair(dst, finalKey, finalValue); });
                     });
             }
@@ -387,9 +388,9 @@ namespace hyp
         case Special::Case::StdPair:
         {
             StdPair* pair = static_cast<StdPair*>(special);
-            copySlot(pair->getFirstType(), policy, pair->getFirstPtr(src), newOwner,
+            copySlot(pair->getFirstType(), policy, pair->getFirstPtr(src),
                 [&](const void* value) { pair->setFirstValue(dst, value); });
-            copySlot(pair->getSecondType(), policy, pair->getSecondPtr(src), newOwner,
+            copySlot(pair->getSecondType(), policy, pair->getSecondPtr(src),
                 [&](const void* value) { pair->setSecondValue(dst, value); });
             break;
         }
@@ -399,19 +400,19 @@ namespace hyp
             std::vector<Type*> types = variant->getTypes();
             size_t activeIndex = variant->getTypeIndex(src);
             Type* activeType = types[activeIndex];
-            copySlot(activeType, policy, variant->getValuePtr(src), newOwner,
+            copySlot(activeType, policy, variant->getValuePtr(src),
                 [&](const void* value) { variant->setValue(dst, activeIndex, value); });
             break;
         }
         case Special::Case::StdString:
         case Special::Case::HypHString:
-        case Special::Case::BulkData:
+        case Special::Case::HypBulkData:
             // 这几种叶子类型不含 Object 引用, copyProperty 已经在上一层用整体赋值语义处理掉了,
             // 不会走到这里——列出分支只是为了让 switch 覆盖所有 case, 避免编译器警告。
             break;
-        case Special::Case::HypSoftRef:
+        case Special::Case::HypObjSoftRef:
         {
-            HypSoftRef* softRef = static_cast<HypSoftRef*>(special);
+            HypObjSoftRef* softRef = static_cast<HypObjSoftRef*>(special);
             Object* originalTarget = softRef->resolve(src);
             if (!originalTarget)
             {
@@ -424,8 +425,9 @@ namespace hyp
             // 软引用永远不拥有目标, 不管属性声明的 CopyPolicy 是什么, 都只有 Shallow 那一种
             // 行为: 目标这次操作里也被复制过就跟着重定向, 否则保持指向原对象——这正是原来
             // Joint 用裸 Guid 字段时丢失的那部分行为
-            Object* resolvedTarget = resolveReference(originalTarget, CopyPolicy::Shallow, newOwner);
-            softRef->set(dst, resolvedTarget->getGuid(), resolvedTarget->getClass());
+            Object* resolvedTarget = resolveReference(originalTarget, CopyPolicy::Shallow);
+            softRef->set(dst, resolvedTarget ? resolvedTarget->getGuid() : Guid(),
+                resolvedTarget ? resolvedTarget->getClass() : nullptr);
             break;
         }
         }
@@ -435,13 +437,12 @@ namespace hyp
         Type* slotType,
         CopyPolicy policy,
         const void* srcSlotPtr,
-        Object* newOwner,
         const std::function<void(const void*)>& setter)
     {
         if (slotType->getKind() == Type::Kind::Class)
         {
             Object* originalRef = *static_cast<Object* const*>(srcSlotPtr);
-            Object* resolvedRef = resolveReference(originalRef, policy, newOwner);
+            Object* resolvedRef = resolveReference(originalRef, policy);
             setter(&resolvedRef);
             return;
         }
@@ -460,12 +461,12 @@ namespace hyp
         // 之后这个临时实例正常析构, 不会有额外的悬挂引用。
         std::vector<uint8_t> scratch(slotType->getSize());
         slotType->construct(scratch.data());
-        copyContainerContent(slotType, policy, srcSlotPtr, scratch.data(), newOwner);
+        copyContainerContent(slotType, policy, srcSlotPtr, scratch.data());
         setter(scratch.data());
         slotType->destruct(scratch.data());
     }
 
-    Object* Copier::resolveReference(Object* original, CopyPolicy policy, Object* newOwner)
+    Object* Copier::resolveReference(Object* original, CopyPolicy policy)
     {
         if (!original)
             return nullptr;
@@ -485,6 +486,14 @@ namespace hyp
         // 不需要区分"复制范围"是大是小。
         if (Object* existing = mContext.findCopy(original))
             return existing;
+        if (Object* scope = mContext.getSourceScope())
+        {
+            for (Object* node = original; node; node = node->getOwner())
+            {
+                if (node == scope)
+                    return nullptr;
+            }
+        }
         return original;
     }
 
@@ -553,9 +562,9 @@ namespace hyp
             }
             case Special::Case::StdString:
             case Special::Case::HypHString:
-            case Special::Case::BulkData:
+            case Special::Case::HypBulkData:
                 return false;
-            case Special::Case::HypSoftRef:
+            case Special::Case::HypObjSoftRef:
                 return true;
             }
             return false;

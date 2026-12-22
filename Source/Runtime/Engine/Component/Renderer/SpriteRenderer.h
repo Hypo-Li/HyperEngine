@@ -1,9 +1,10 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "QuadRenderer.h"
 
 namespace hyp
 {
-    class SpriteRenderer : public QuadRenderer
+    class HYP_API SpriteRenderer : public QuadRenderer
     {
         REFLECT_CLASS(SpriteRenderer)
     public:
@@ -59,5 +60,5 @@ namespace hyp
         bool mFlipY = false;
     };
 
-    template <> Type* Reflection::createType<SpriteRenderer>();
+    template <> HYP_API Type* Reflection::createType<SpriteRenderer>();
 }

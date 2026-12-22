@@ -1,5 +1,5 @@
 #include "ComponentPanelRegistry.h"
-#include "DefaultComponentPanel.h"
+#include "ReflectedComponentPanel.h"
 
 #include <Core/Reflection/Class.h>
 
@@ -21,7 +21,7 @@ namespace hyp::ed
         auto it = mFactories.find(component.getClass());
         std::unique_ptr<IComponentPanel> panel = it != mFactories.end()
             ? it->second(component)
-            : std::make_unique<DefaultComponentPanel>(component);
+            : std::make_unique<ReflectedComponentPanel>(component);
 
         panel->injectDependencies(undoStack, iconProvider, assetBrowser);
         return panel;

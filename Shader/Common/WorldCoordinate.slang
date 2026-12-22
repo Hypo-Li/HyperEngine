@@ -27,6 +27,13 @@ float3 calculateRelativeWorldPosition(in WorldCoord coord, in WorldCoord origin)
     return float3(coord.tile - origin.tile) * WORLD_TILE_SIZE + (coord.offset - origin.offset);
 }
 
+WorldCoord addWorldOffset(in WorldCoord coord, in float3 delta)
+{
+    const float3 offset = coord.offset + delta;
+    const float3 tileDelta = floor((offset + WORLD_TILE_SIZE * 0.5) / WORLD_TILE_SIZE);
+    return WorldCoord(coord.tile + int3(tileDelta), offset - tileDelta * WORLD_TILE_SIZE);
+}
+
 // 平移要和 positionRWS 同一个相机相对参照系, 不能直接用 WorldMatrix.RSOffset 里基于 tile 的偏移
 float3x4 calculateRelativeWorldToObject(in float3x3 worldToObjectRS, in WorldCoord objectOrigin, in WorldCoord cameraOrigin)
 {
@@ -36,6 +43,19 @@ float3x4 calculateRelativeWorldToObject(in float3x3 worldToObjectRS, in WorldCoo
         float4(worldToObjectRS[1], translation.y),
         float4(worldToObjectRS[2], translation.z)
     );
+}
+
+float3 calculateObjectPositionFromView(
+    in float3 positionVS,
+    in float3x3 worldToViewRot,
+    in float3x3 worldToObjectRS,
+    in WorldCoord objectOrigin,
+    in WorldCoord cameraOrigin
+)
+{
+    const float3x4 relativeWorldToObject = calculateRelativeWorldToObject(worldToObjectRS, objectOrigin, cameraOrigin);
+    return mul(mul(worldToViewRot, positionVS), (float3x3)relativeWorldToObject)
+        + float3(relativeWorldToObject[0].w, relativeWorldToObject[1].w, relativeWorldToObject[2].w);
 }
 
 // tileValue(整数, 可正可负) 乘上一个已经落在 [0, modulus) 内的小数, 再对 modulus 取模——

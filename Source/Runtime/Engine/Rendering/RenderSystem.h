@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 
 #include <filesystem>
 #include <memory>
@@ -10,7 +11,7 @@
 
 namespace hyp
 {
-    class RenderSystem
+    class HYP_API RenderSystem
     {
     public:
         RenderSystem(

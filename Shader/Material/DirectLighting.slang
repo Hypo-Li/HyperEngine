@@ -9,7 +9,7 @@
 StructuredBuffer<InstanceData> sInstanceData;
 
 [[vk::binding(0, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(1, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -33,6 +33,9 @@ Texture2D<float4> TransmittanceLutTexture;
 [[vk::binding(6, 2)]]
 SamplerState LutSampler;
 
+[[vk::binding(11, 2)]]
+Texture2D DfgLut;
+
 // 这盏光自己的 ShadowMask(ShadowMaskPass 生成, 1=见光/0=阴影)。没开 Cast Shadows 的光,
 // DirectLightingPass 会绑一张 1x1 全白纹理占位, 等效于完全没有遮挡, 不需要在这里区分
 [[vk::binding(7, 2)]]
@@ -40,6 +43,8 @@ Texture2D<float4> ShadowMaskImage;
 
 [[vk::binding(8, 2)]]
 Texture2D<float4> GbufferDImage;
+[[vk::binding(10, 2)]]
+Texture2D<uint> GbufferEImage;
 
 // Binding.slang 里的公共 sLightData 只在公共 set1 布局里声明——延迟光照是唯一真正需要它的
 // 不透明渲染路径, 补一份本地声明放这个 pass 自己的 set2 里, 不占公共 set1
@@ -70,10 +75,11 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
         return float4(0, 0, 0, 1);
     }
 
-    uint2 gbufferA = GbufferAImage[uint2(svPosition.xy)];
+    float4 gbufferA = GbufferAImage[uint2(svPosition.xy)];
     float4 gbufferB = GbufferBImage[uint2(svPosition.xy)];
     float4 gbufferC = GbufferCImage[uint2(svPosition.xy)];
     float4 gbufferD = GbufferDImage[uint2(svPosition.xy)];
+    uint gbufferE = GbufferEImage[uint2(svPosition.xy)];
 
     float2 uv = svPosition.xy / uViewData.resolution.xy;
     float4 fragPosCS = float4(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0, sceneDepth, 1);
@@ -82,7 +88,7 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
     float3 viewDirVS = normalize(-fragPosVS.xyz);
     float3 viewDirWS = mul(uViewData.worldToViewRot, viewDirVS);
 
-    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, viewDirWS);
+    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, gbufferE, viewDirWS);
     if (sp.shadingModel == ShadingModel::Unlit)
     {
         return float4(0, 0, 0, 1);
@@ -108,7 +114,9 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
 
     BxDFContext ctx;
     initBxDFContext(sp, lightDirWS, ctx);
-    float3 litColor = evaluateBxDF(sp, ctx);
+    float sheenAlbedo = sp.shadingModel == ShadingModel::Sheen
+        ? DfgLut.SampleLevel(LutSampler, float2(ctx.NoV, sp.sheenRoughness), 0.0).b : 0.0;
+    float3 litColor = evaluateBxDF(sp, ctx, sheenAlbedo);
 
     // 太阳光穿过大气到达着色点的透过率——跟 Atmosphere.slang 渲染天空本体用的是同一张
     // TransmittanceLut、同一套 (高度, 光源天顶角) 参数化, 只是这里只在着色点这一个高度采样

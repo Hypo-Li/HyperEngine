@@ -1,15 +1,17 @@
 #include "StaticMesh.h"
 #include "MeshUtility.h"
+#include "VirtualGeometryMetadata.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 
 #include <RenderBase/RenderFrontend.h>
-#include <RenderBase/GeometryProxy.h>
-#include <RenderBase/MeshShapeProxy.h>
-#include <RenderBase/DistanceFieldBrickAtlas.h>
+#include <RenderBase/Proxy/GeometryProxy.h>
+#include <RenderBase/Proxy/MeshShapeProxy.h>
+#include <RenderBase/GpuResource/DistanceFieldBrickAtlas.h>
 #include <Core/Common/DerivedDataCache.h>
 #include <Core/Common/LogSystem.h>
 #include <Core/Common/ModuleServiceRegistry.h>
@@ -34,7 +36,9 @@ namespace hyp
 {
     REGISTER_CLASS(StaticMesh)
 
-    StaticMesh::~StaticMesh() noexcept
+    StaticMesh::~StaticMesh() noexcept = default;
+
+    void StaticMesh::preDestroy()
     {
         if (mMeshShapeProxy.isValid())
         {
@@ -42,6 +46,7 @@ namespace hyp
             Context::get().getRenderFrontend().freeProxyHandle(mMeshShapeProxy);
             mMeshShapeProxy.reset();
         }
+        Mesh::preDestroy();
     }
 
     void StaticMesh::setDistanceFieldData(int3 resolution, float3 boundsMin, float3 boundsMax, float narrowBandDistance, std::vector<float> denseDistances)
@@ -160,7 +165,7 @@ namespace hyp
         if (mDistanceFieldData)
             return;
 
-        DerivedDataCache distanceFieldCache(Platform::getExecutableDir() / "Cache", "Meshes");
+        DerivedDataCache distanceFieldCache(Platform::getExecutableDir() / "Caches", "Meshes");
         uint128_t cacheKey = computeDistanceFieldCacheKey();
         std::optional<std::vector<uint8_t>> cached = distanceFieldCache.tryLoad(cacheKey);
         if (cached)
@@ -181,20 +186,118 @@ namespace hyp
         distanceFieldCache.save(cacheKey, packDistanceFieldData());
     }
 
-    uint128_t StaticMesh::computeDistanceFieldCacheKey()
+    void StaticMesh::ensureVirtualGeometryData()
     {
-        assert(!mLODs.empty());
-        LOD& lod0 = mLODs[0];
+        if (!mIsVirtualGeometry || mVirtualGeometryData)
+            return;
 
-        bool wasAlreadyLoaded = lod0.vertexData.isLoaded();
-        if (!wasAlreadyLoaded)
+        const std::filesystem::path cacheRoot = Platform::getExecutableDir() / "Caches";
+        DerivedDataCache metadataCache(cacheRoot, "VirtualGeometry", true);
+        DerivedDataCache dataCache(cacheRoot, "VirtualGeometry");
+        const uint128_t metadataKey = computeVirtualGeometryCacheKey();
+
+        std::optional<std::vector<uint8_t>> cached = metadataCache.tryLoad(metadataKey);
+        if (cached)
         {
-            lod0.vertexData.load();
-            lod0.indexData.load();
+            vg::PagedGeometry geometry;
+            if (vg::unpackMetadata(*cached, geometry))
+            {
+                bool dataEntryValid = geometry.header.dataSize == 0;
+                if (!dataEntryValid)
+                {
+                    std::optional<DerivedDataPayloadLocation> location = dataCache.tryLocate(geometry.header.dataKey);
+                    dataEntryValid = location && location->payloadSize == geometry.header.dataSize;
+                }
+                if (dataEntryValid)
+                {
+                    mVirtualGeometryData = VirtualGeometryData{ std::move(*cached), BulkData{} };
+                    return;
+                }
+            }
         }
 
-        uint128_t key = Hash::compute(lod0.vertexData.getData().data(), lod0.vertexData.getData().size(), Hash::Algorithm128::xxHash);
-        Hash::combine(key, Hash::compute(lod0.indexData.getData().data(), lod0.indexData.getData().size(), Hash::Algorithm128::xxHash));
+        IMeshUtility* meshUtility = ModuleServiceRegistry::get().getService<IMeshUtility>();
+        if (!meshUtility)
+            return;
+
+        vg::PagedGeometry geometry;
+        if (!meshUtility->buildMeshletData(this, MeshletBuildParams{}, geometry))
+        {
+            LOG_ERROR("StaticMesh::ensureVirtualGeometryData: meshlet build failed");
+            return;
+        }
+
+        geometry.header.dataSize = geometry.streamingData.size();
+        if (!geometry.streamingData.empty())
+        {
+            geometry.header.dataKey = Hash::compute(geometry.streamingData.data(), geometry.streamingData.size(), Hash::Algorithm128::xxHash);
+            dataCache.save(geometry.header.dataKey, geometry.streamingData);
+        }
+
+        std::vector<uint8_t> metadata = vg::packMetadata(geometry);
+        metadataCache.save(metadataKey, metadata);
+        mVirtualGeometryData = VirtualGeometryData{ std::move(metadata), BulkData{} };
+    }
+
+    std::shared_ptr<const vg::MeshSource> StaticMesh::getVirtualGeometryMeshSource()
+    {
+        if (!mIsVirtualGeometry)
+            return nullptr;
+
+        ensureVirtualGeometryData();
+        if (!mVirtualGeometryData)
+            return nullptr;
+
+        if (mVirtualGeometryMeshSource)
+            return mVirtualGeometryMeshSource;
+
+        const std::vector<uint8_t>& metadata = mVirtualGeometryData->metadata;
+        auto geometry = std::make_shared<vg::PagedGeometry>();
+        if (!vg::unpackMetadata(metadata, *geometry))
+        {
+            LOG_ERROR("StaticMesh::getVirtualGeometryMeshSource: failed to unpack virtual geometry metadata");
+            return nullptr;
+        }
+
+        auto source = std::make_shared<vg::MeshSource>();
+        source->key = Hash::compute(metadata.data(), metadata.size(), Hash::Algorithm128::xxHash);
+        if (geometry->header.dataSize != 0)
+        {
+            const DerivedDataCache dataCache(Platform::getExecutableDir() / "Caches", "VirtualGeometry");
+            std::optional<DerivedDataPayloadLocation> location = dataCache.tryLocate(geometry->header.dataKey);
+            if (!location || location->payloadSize != geometry->header.dataSize)
+            {
+                LOG_ERROR("StaticMesh::getVirtualGeometryMeshSource: streaming data entry is missing from the derived data cache");
+                return nullptr;
+            }
+            source->streaming = { location->path, location->payloadOffset, location->payloadSize };
+        }
+        source->geometry = std::move(geometry);
+        mVirtualGeometryMeshSource = std::move(source);
+        return mVirtualGeometryMeshSource;
+    }
+
+    uint128_t StaticMesh::computeVirtualGeometryCacheKey()
+    {
+        assert(getLODCount() > 0);
+        uint128_t key = getLOD(0).source.contentHash;
+
+        constexpr uint32_t kVirtualGeometryDerivedDataVersion = 2;
+        Hash::combine(key, kVirtualGeometryDerivedDataVersion);
+
+        const MeshletBuildParams defaultParams;
+        Hash::combine(key, defaultParams.positionPrecision);
+        Hash::combine(key, defaultParams.normalPrecision);
+        Hash::combine(key, defaultParams.tangentPrecision);
+        Hash::combine(key, defaultParams.targetResidencyKb);
+
+        return key;
+    }
+
+    uint128_t StaticMesh::computeDistanceFieldCacheKey()
+    {
+        assert(getLODCount() > 0);
+        uint128_t key = getLOD(0).source.contentHash;
 
         // 对应 UE DISTANCEFIELD_DERIVEDDATA_VER
         constexpr uint32_t kDistanceFieldDerivedDataVersion = 5;
@@ -205,12 +308,6 @@ namespace hyp
         Hash::combine(key, defaultParams.maxResolutionPerAxis);
         Hash::combine(key, defaultParams.narrowBandVoxels);
         Hash::combine(key, mDistanceFieldResolutionScale);
-
-        if (!wasAlreadyLoaded)
-        {
-            lod0.vertexData.unload();
-            lod0.indexData.unload();
-        }
 
         return key;
     }
@@ -357,19 +454,27 @@ namespace hyp
         auto s = new TStructure<StaticMesh::DistanceFieldData>("StaticMesh.DistanceFieldData");
         s->addProperty("Resolution", &StaticMesh::DistanceFieldData::resolution);
         s->addProperty("Bounds", &StaticMesh::DistanceFieldData::bounds);
-        s->addProperty("NarrowBandDistance", &StaticMesh::DistanceFieldData::narrowBandDistance);
-        s->addProperty("BrickGridResolution", &StaticMesh::DistanceFieldData::brickGridResolution);
-        s->addProperty("BrickIndirection", &StaticMesh::DistanceFieldData::brickIndirection);
-        s->addProperty("BrickData", &StaticMesh::DistanceFieldData::brickData);
+        s->addProperty("Narrow Band Distance", &StaticMesh::DistanceFieldData::narrowBandDistance);
+        s->addProperty("Brick Grid Resolution", &StaticMesh::DistanceFieldData::brickGridResolution);
+        s->addProperty("Brick Indirection", &StaticMesh::DistanceFieldData::brickIndirection);
+        s->addProperty("Brick Data", &StaticMesh::DistanceFieldData::brickData);
         return s;
     }
 
     template <> Type* Reflection::createType<StaticMesh::CardData>()
     {
         auto s = new TStructure<StaticMesh::CardData>("StaticMesh.CardData");
-        s->addProperty("MeshCardsBounds", &StaticMesh::CardData::meshCardsBounds);
-        s->addProperty("MostlyTwoSided", &StaticMesh::CardData::mostlyTwoSided);
+        s->addProperty("Mesh Cards Bounds", &StaticMesh::CardData::meshCardsBounds);
+        s->addProperty("Mostly Two Sided", &StaticMesh::CardData::mostlyTwoSided);
         s->addProperty("Cards", &StaticMesh::CardData::cards);
+        return s;
+    }
+
+    template <> Type* Reflection::createType<StaticMesh::VirtualGeometryData>()
+    {
+        auto s = new TStructure<StaticMesh::VirtualGeometryData>("StaticMesh.VirtualGeometryData");
+        s->addProperty("Metadata", &StaticMesh::VirtualGeometryData::metadata);
+        s->addProperty("Streaming Data", &StaticMesh::VirtualGeometryData::streamingData);
         return s;
     }
 
@@ -377,9 +482,11 @@ namespace hyp
     {
         auto c = new TClass<StaticMesh, Mesh>("StaticMesh");
         c->setDisplayName("Static Mesh");
-        c->addProperty("DistanceFieldResolutionScale", &StaticMesh::mDistanceFieldResolutionScale);
-        c->addProperty("DistanceFieldData", &StaticMesh::mDistanceFieldData, CopyPolicy::Shallow, PropertyFlags::Cook_Only);
-        c->addProperty("CardData", &StaticMesh::mCardData);
+        c->addProperty("Distance Field Resolution Scale", &StaticMesh::mDistanceFieldResolutionScale);
+        c->addProperty("Distance Field Data", &StaticMesh::mDistanceFieldData, CopyPolicy::Shallow, PropertyFlags::Cook_Only);
+        c->addProperty("Card Data", &StaticMesh::mCardData);
+        c->addProperty("Is Virtual Geometry", &StaticMesh::mIsVirtualGeometry);
+        c->addProperty("Virtual Geometry Data", &StaticMesh::mVirtualGeometryData, CopyPolicy::Shallow, PropertyFlags::Cook_Only);
         return c;
     }
 }

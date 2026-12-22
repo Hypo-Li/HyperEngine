@@ -1,7 +1,7 @@
 #include "EditorTabBar.h"
 #include "EditorTabManager.h"
 #include "EditorTab.h"
-#include "MainEditorTab.h"
+#include "MainEditor/MainEditorTab.h"
 #include "AssetEditorTab.h"
 
 #include <imgui.h>
@@ -61,7 +61,7 @@ namespace hyp::ed
 
     void EditorTabBar::drawTabItem(EditorTab& tab, AssetEditorTab* assetTab)
     {
-        ImGuiTabItemFlags flags = tab.consumeFocusRequest() ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+        ImGuiTabItemFlags flags = tab.takeFocusRequest() ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
         // 不可关闭的 tab 目前只有 Main 一个, 固定在第一位不参与拖拽换序; 各个资产 tab
         // 之间可以自由换序。
         if (!tab.isClosable())
@@ -112,8 +112,13 @@ namespace hyp::ed
         {
             if (mPendingCloseConfirmTab)
             {
-                mPendingCloseConfirmTab->applyPendingChanges();
-                mPendingCloseConfirmTab->requestCloseContents();
+                if (mPendingCloseConfirmTab->applyPendingChanges())
+                    mPendingCloseConfirmTab->requestCloseContents();
+                else
+                {
+                    mPendingCloseConfirmTab->onApplyBlocked(EditorTab::PendingApplyAction::Close);
+                    mPendingCloseConfirmTab->requestFocus();
+                }
             }
             mPendingCloseConfirmTab = nullptr;
             ImGui::CloseCurrentPopup();

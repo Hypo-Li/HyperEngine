@@ -1,11 +1,12 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <string>
 #include <vector>
 #include <functional>
 #include <atomic>
+#include <cstdint>
 
-#include <Core/Common/Refable.h>
-#include <Core/Math/Vector.h>
+#include <glm/vec2.hpp>
 
 namespace hyp
 {
@@ -18,7 +19,7 @@ namespace hyp
         Xlib,
     };
 
-    class Window : public Refable
+    class HYP_API Window
     {
     public:
         Window(int width, int height, const std::string& title);
@@ -31,19 +32,21 @@ namespace hyp
 
         static void waitEvents();
 
-        void setFramebufferSize(uint2 size);
+        void setFramebufferSize(glm::uvec2 size);
 
-        uint2 getFramebufferSize() const;
+        glm::uvec2 getFramebufferSize() const;
 
-        double2 getCursorPosition() const;
+        glm::dvec2 getCursorPosition() const;
 
-        double2 getScrollOffset() const;
+        glm::dvec2 getScrollOffset() const;
 
-        float2 getContentScale() const;
+        glm::vec2 getContentScale() const;
 
         void captureCursor() const;
 
         void releaseCursor() const;
+
+        uint64_t getCursorModeRevision() const noexcept { return mCursorModeRevision; }
 
         bool shouldClose() const;
 
@@ -76,8 +79,9 @@ namespace hyp
         void getWaylandSurface(void* surface) const;
 
     private:
-        std::atomic<uint2> mFramebufferSize;
+        std::atomic<glm::uvec2> mFramebufferSize;
         std::string mTitle;
         void* mWindow;
+        mutable uint64_t mCursorModeRevision = 0;
     };
 }

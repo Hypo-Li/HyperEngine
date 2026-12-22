@@ -2,6 +2,7 @@
 #define VARIABLE_SAMPLE_COUNT_ENABLED
 #define MIE_RAYLEIGH_PHASE_ENABLED
 #define MULTI_SCATTERING_APPROX_SAMPLING_ENABLED
+#define RAY_MARCHING_WITH_DEPTH
 #include "AtmosphereCommon.slang"
 
 [[vk::binding(0, 2)]]
@@ -24,6 +25,8 @@ Texture3D<float4> AerialPerspectiveLutTexture;
 
 [[vk::binding(6, 2)]]
 DepthTexture2D SceneDepthImage;
+
+static constexpr float kAerialPerspectiveMaxHeightKm = 5.0;
 
 static constexpr float2 kPositions[3] = {
     float2(-1, -3),
@@ -50,16 +53,18 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
     float4 viewSpace = mul(clipSpace, uViewData.clipToView);
     viewSpace *= 1.0 / viewSpace.w;
     float3 worldDir = normalize(mul(uViewData.worldToViewRot, viewSpace.xyz));
+    float worldDirScaleFactor;
+    float3 worldDirScaled = scaleWorldDir(Atmosphere, worldDir, worldDirScaleFactor);
     float3 worldPos = getWorldPos(Atmosphere, uViewData.cameraOrigin);
     float viewHeight = length(worldPos);
-    bool intersectGround = rayIntersectSphere(worldPos, worldDir, float4(0, 0, 0, Atmosphere.bottomRadiusKm)) >= 0.0;
+    bool intersectGround = rayIntersectSphere(worldPos, worldDirScaled, float4(0, 0, 0, Atmosphere.bottomRadiusKm)) >= 0.0;
     float3 light0Dir = Atmosphere.sun0Direction;
     float3 light0Color = Atmosphere.sun0Intensity;
 
     float3 outLuminance = float3(0.0);
     if (sceneDepth == 0.0)
     {
-        float VoL = dot(worldDir, light0Dir); // world space VoL
+        float VoL = dot(worldDirScaled, light0Dir);
         float3 upVector = worldPos / viewHeight;
 
         if (!intersectGround && VoL > kCosHalfApex)
@@ -72,8 +77,8 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
 
         if (viewHeight < Atmosphere.topRadiusKm)
         {
-            float viewZenithCos = dot(worldDir, upVector);
-            float3 sideVector = normalize(cross(upVector, worldDir));
+            float viewZenithCos = dot(worldDirScaled, upVector);
+            float3 sideVector = normalize(cross(upVector, worldDirScaled));
             float3 forwardVector = normalize(cross(sideVector, upVector));
             float2 lightOnPlane = float2(dot(light0Dir, forwardVector), dot(light0Dir, sideVector));
             lightOnPlane = normalize(lightOnPlane);
@@ -88,7 +93,8 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
         }
     }
 
-    if (!moveToTopAtmosphere(Atmosphere, worldPos, worldDir))
+    const float3 cameraWorldPos = worldPos;
+    if (!moveToTopAtmosphere(Atmosphere, worldPos, worldDirScaled))
     {
         return float4(outLuminance * preExposure, 1.0);
     }
@@ -96,11 +102,12 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
     clipSpace.z = sceneDepth;
     viewSpace = mul(clipSpace, uViewData.clipToView);
     viewSpace *= 1.0 / viewSpace.w;
-    float tDepth = abs(viewSpace.z) / 1000.0;
+    const float sceneDistanceKm = length(viewSpace.xyz) / 1000.0;
+    float tDepth = sceneDistanceKm;
     if (sceneDepth == 0)
         tDepth = -1;
 
-    if ((viewHeight - Atmosphere.bottomRadiusKm) < (Atmosphere.topRadiusKm - Atmosphere.bottomRadiusKm) * 0.05)
+    if ((viewHeight - Atmosphere.bottomRadiusKm) < kAerialPerspectiveMaxHeightKm)
     {
         float slice = aerialPerspectiveDepthToSlice(tDepth);
         float weight = 1.0;
@@ -115,8 +122,16 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
     }
     else
     {
+        float marchDepth = -1.0;
+        if (sceneDepth != 0.0)
+        {
+            marchDepth = sceneDistanceKm * worldDirScaleFactor - length(worldPos - cameraWorldPos);
+            if (marchDepth <= 0.0)
+                return float4(0.0, 0.0, 0.0, 1.0);
+        }
+
         float3 lum, fms, trans;
-        rayMarchAtmosphere(Atmosphere, LutSampler, TransmittanceLutTexture, MultiScatteringLutTexture, worldPos, worldDir, light0Dir, interleavedGradientNoise(svPosition.xy, uFrameData.frameIndex % 8), 0.0, 9000000, lum, fms, trans);
+        rayMarchAtmosphere(Atmosphere, LutSampler, TransmittanceLutTexture, MultiScatteringLutTexture, worldPos, worldDirScaled, light0Dir, interleavedGradientNoise(svPosition.xy, uFrameData.frameIndex % 8), 0.0, 9000000, marchDepth, lum, fms, trans);
         float transmittance = (sceneDepth == 0.0 && intersectGround) ? 0.0 : dot(trans, float3(0.3333333));
         return float4(lum * light0Color * preExposure, transmittance);
     }

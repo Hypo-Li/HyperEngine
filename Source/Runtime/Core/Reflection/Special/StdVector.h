@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../Special.h"
 
 namespace hyp
@@ -8,7 +9,7 @@ namespace hyp
         using type = T;
     };
 
-    class StdVector : public Special
+    class HYP_TYPE_API StdVector : public Special
     {
     public:
         virtual Type* getElementType() const = 0;
@@ -18,6 +19,11 @@ namespace hyp
         virtual void* getElementPtr(void* instance, size_t index) const = 0;
         virtual const void* getElementPtr(const void* instance, size_t index) const = 0;
         virtual void resize(void* instance, size_t size) const = 0;
+        virtual bool hasObjectReferences() const override
+        {
+            Type* elementType = getElementType();
+            return elementType->getKind() == Type::Kind::Class || elementType->hasObjectReferences();
+        }
 
     protected:
         StdVector(HString name, size_t size) : Special(name, size, Case::StdVector) {}
@@ -26,7 +32,7 @@ namespace hyp
     template <typename T> requires is_instance_of_v<T, std::vector>
     class TStdVector : public StdVector
     {
-        friend class Reflection;
+        friend struct TSpecialReflector<T>;
         using Element = container_traits_t<T>;
     public:
         virtual void construct(void* instance) const override
@@ -41,10 +47,26 @@ namespace hyp
 
         virtual bool compare(const void* instance1, const void* instance2) const override
         {
-            if (static_cast<const std::vector<Element>*>(instance1)->size() == 0 &&
-                static_cast<const std::vector<Element>*>(instance2)->size() == 0)
+            const auto& vector1 = *static_cast<const std::vector<Element>*>(instance1);
+            const auto& vector2 = *static_cast<const std::vector<Element>*>(instance2);
+
+            if (vector1.size() != vector2.size())
+                return false;
+
+            if constexpr (Comparable<Element, Element> && !IsSpecialType<Element>)
+            {
+                return vector1 == vector2;
+            }
+            else
+            {
+                Type* elementType = Reflection::getType<Element>();
+                for (size_t i = 0; i < vector1.size(); ++i)
+                {
+                    if (!elementType->compare(&vector1[i], &vector2[i]))
+                        return false;
+                }
                 return true;
-            return false;
+            }
         }
 
         virtual Type* getElementType() const override
@@ -90,5 +112,11 @@ namespace hyp
         }
 
         TStdVector() : StdVector(getName(), sizeof(std::vector<Element>)) {}
+    };
+
+    template <typename T> requires is_instance_of_v<T, std::vector>
+    struct TSpecialReflector<T>
+    {
+        static Type* create() { return new TStdVector<T>; }
     };
 }

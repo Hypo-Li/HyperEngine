@@ -1,10 +1,11 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "BinaryArchive.h"
 #include <span>
 
 namespace hyp
 {
-    class BinaryLoader : public BinaryArchive
+    class HYP_API BinaryLoader : public BinaryArchive
     {
     public:
         BinaryLoader(bool isCooking = false);

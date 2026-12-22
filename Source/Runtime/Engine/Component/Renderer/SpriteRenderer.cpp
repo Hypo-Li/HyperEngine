@@ -73,11 +73,11 @@ namespace hyp
     {
         auto c = new TClass<SpriteRenderer, QuadRenderer>("SpriteRenderer");
         c->setDisplayName("Sprite Renderer");
-        c->addProperty("Size", &SpriteRenderer::mSize);
-        c->addProperty("UV Min", &SpriteRenderer::mUvMin);
-        c->addProperty("UV Max", &SpriteRenderer::mUvMax);
-        c->addProperty("Flip X", &SpriteRenderer::mFlipX);
-        c->addProperty("Flip Y", &SpriteRenderer::mFlipY);
+        c->addProperty("Size", &SpriteRenderer::mSize)->setCustomSetter(&SpriteRenderer::setSize);
+        c->addProperty("UV Min", &SpriteRenderer::mUvMin)->setCustomSetter(&SpriteRenderer::setUvMin)->addAttribute(attr::Range{ 0.0f, 1.0f, 0.005f });
+        c->addProperty("UV Max", &SpriteRenderer::mUvMax)->setCustomSetter(&SpriteRenderer::setUvMax)->addAttribute(attr::Range{ 0.0f, 1.0f, 0.005f });
+        c->addProperty("Flip X", &SpriteRenderer::mFlipX)->setCustomSetter(&SpriteRenderer::setFlipX);
+        c->addProperty("Flip Y", &SpriteRenderer::mFlipY)->setCustomSetter(&SpriteRenderer::setFlipY);
         return c;
     }
 }

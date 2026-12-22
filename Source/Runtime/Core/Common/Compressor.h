@@ -1,11 +1,12 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <cstdint>
 #include <span>
 #include <vector>
 
 namespace hyp
 {
-    class Compressor
+    class HYP_API Compressor
     {
     public:
         enum class Algorithm : uint8_t

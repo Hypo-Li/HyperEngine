@@ -2,6 +2,8 @@
 
 #include <Core/Common/LogSystem.h>
 
+#include <string>
+
 namespace hyp::wgpu
 {
     static rhi::TextureFormat convertRHISurfaceFormat(WGPUTextureFormat format) noexcept
@@ -12,7 +14,7 @@ namespace hyp::wgpu
         case WGPUTextureFormat_BGRA8UnormSrgb: return rhi::TextureFormat::BGRA8_SRGB;
         case WGPUTextureFormat_RGBA8Unorm:     return rhi::TextureFormat::RGBA8_UNORM;
         case WGPUTextureFormat_RGBA8UnormSrgb: return rhi::TextureFormat::RGBA8_SRGB;
-        case WGPUTextureFormat_RGB10A2Unorm:   return rhi::TextureFormat::A2BGR10_UNORM_PACK32;
+        case WGPUTextureFormat_RGB10A2Unorm:   return rhi::TextureFormat::RGB10A2_UNORM;
         case WGPUTextureFormat_RGBA16Float:    return rhi::TextureFormat::RGBA16_SFLOAT;
         default:                               return rhi::TextureFormat::Undefined;
         }
@@ -87,6 +89,18 @@ namespace hyp::wgpu
         return WGPUTextureFormat_BGRA8Unorm;
     }
 
+    static const char* presentModeName(WGPUPresentMode mode) noexcept
+    {
+        switch (mode)
+        {
+        case WGPUPresentMode_Fifo:        return "Fifo";
+        case WGPUPresentMode_FifoRelaxed: return "FifoRelaxed";
+        case WGPUPresentMode_Immediate:   return "Immediate";
+        case WGPUPresentMode_Mailbox:     return "Mailbox";
+        default:                          return "Unknown";
+        }
+    }
+
     WGPUPresentMode Swapchain::chooseSwapchainPresentMode(const WGPUSurfaceCapabilities& caps, bool vsync) noexcept
     {
         if (vsync)
@@ -117,6 +131,11 @@ namespace hyp::wgpu
 
         mSurfaceFormat = chooseSwapchainFormat(caps);
         mPresentMode = chooseSwapchainPresentMode(caps, desc.vsync);
+
+        std::string supportedPresentModes;
+        for (size_t i = 0; i < caps.presentModeCount; ++i)
+            supportedPresentModes += std::string(presentModeName(caps.presentModes[i])) + " ";
+        LOG_INFO("WebGPU surface present modes: {}chosen: {}", supportedPresentModes, presentModeName(mPresentMode));
 
         wgpuSurfaceCapabilitiesFreeMembers(caps);
 

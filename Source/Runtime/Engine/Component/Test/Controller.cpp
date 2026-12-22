@@ -21,14 +21,9 @@ namespace hyp
     {
         auto& playerInput = Context::get().getInputSystem().getPlayerInput();
         {
-            InputControl axis1DX, axis1DY;
-            axis1DX.device = InputDevice::Mouse;
-            axis1DX.inputCode = static_cast<uint32_t>(MouseInput::Move_X);
-            axis1DY.device = InputDevice::Mouse;
-            axis1DY.inputCode = static_cast<uint32_t>(MouseInput::Move_Y);
             Axis2DBinding axisBinding;
-            axisBinding.source.x = axis1DX;
-            axisBinding.source.y = axis1DY;
+            axisBinding.source.x = InputControl(MouseAxis::Move_X);
+            axisBinding.source.y = InputControl(MouseAxis::Move_Y);
             axisBinding.modifier.enableRadialClamp = false;
             axisBinding.modifier.sensitivity = float2(2.0f);
             axisBinding.modifier.deadzone = 0.0f;
@@ -36,14 +31,9 @@ namespace hyp
         }
 
         {
-            InputControl axis1DX, axis1DY;
-            axis1DX.device = InputDevice::Gamepad;
-            axis1DX.inputCode = static_cast<uint32_t>(GamepadInput::Axis_Right_X);
-            axis1DY.device = InputDevice::Gamepad;
-            axis1DY.inputCode = static_cast<uint32_t>(GamepadInput::Axis_Right_Y);
             Axis2DBinding axisBinding;
-            axisBinding.source.x = axis1DX;
-            axisBinding.source.y = axis1DY;
+            axisBinding.source.x = InputControl(GamepadAxis::Right_X);
+            axisBinding.source.y = InputControl(GamepadAxis::Right_Y);
             axisBinding.modifier.invertY = true;
             axisBinding.modifier.sensitivity = float2(0.2f);
             playerInput.addAxis2DBinding("Look"_hs, axisBinding);
@@ -51,14 +41,10 @@ namespace hyp
 
         {
             Axis1DComposite axis1DCompX, axis1DCompY;
-            axis1DCompX.positive.device = InputDevice::Keyboard;
-            axis1DCompX.positive.inputCode = glfwGetKeyScancode(GLFW_KEY_D);
-            axis1DCompX.negative.device = InputDevice::Keyboard;
-            axis1DCompX.negative.inputCode = glfwGetKeyScancode(GLFW_KEY_A);
-            axis1DCompY.positive.device = InputDevice::Keyboard;
-            axis1DCompY.positive.inputCode = glfwGetKeyScancode(GLFW_KEY_W);
-            axis1DCompY.negative.device = InputDevice::Keyboard;
-            axis1DCompY.negative.inputCode = glfwGetKeyScancode(GLFW_KEY_S);
+            axis1DCompX.positive = KeyboardKey::D;
+            axis1DCompX.negative = KeyboardKey::A;
+            axis1DCompY.positive = KeyboardKey::W;
+            axis1DCompY.negative = KeyboardKey::S;
 
             Axis2DBinding axisBinding;
             axisBinding.source.x = axis1DCompX;
@@ -69,14 +55,9 @@ namespace hyp
         }
 
         {
-            InputControl axis1DX, axis1DY;
-            axis1DX.device = InputDevice::Gamepad;
-            axis1DX.inputCode = static_cast<uint32_t>(GamepadInput::Axis_Left_X);
-            axis1DY.device = InputDevice::Gamepad;
-            axis1DY.inputCode = static_cast<uint32_t>(GamepadInput::Axis_Left_Y);
             Axis2DBinding axisBinding;
-            axisBinding.source.x = axis1DX;
-            axisBinding.source.y = axis1DY;
+            axisBinding.source.x = InputControl(GamepadAxis::Left_X);
+            axisBinding.source.y = InputControl(GamepadAxis::Left_Y);
             axisBinding.modifier.invertY = true;
             axisBinding.modifier.sensitivity = float2(0.5f);
             playerInput.addAxis2DBinding("Move"_hs, axisBinding);
@@ -84,8 +65,7 @@ namespace hyp
 
         {
             ActionBinding actionBinding;
-            actionBinding.input.device = InputDevice::Keyboard;
-            actionBinding.input.inputCode = glfwGetKeyScancode(GLFW_KEY_SPACE);
+            actionBinding.input = KeyboardKey::Space;
             actionBinding.modifier.triggerType = TriggerType::Release;
             actionBinding.modifier.holdTimeThreshold = 2.0f;
 
@@ -94,8 +74,7 @@ namespace hyp
 
         {
             ActionBinding actionBinding;
-            actionBinding.input.device = InputDevice::Gamepad;
-            actionBinding.input.inputCode = static_cast<uint32_t>(GamepadInput::Axis_Left_Trigger);
+            actionBinding.input = GamepadAxis::Left_Trigger;
             actionBinding.modifier.axisDirection = AxisDirection::Positive;
             actionBinding.modifier.triggerType = TriggerType::Hold;
             actionBinding.modifier.axisThreshold = 0.5f;
@@ -105,16 +84,14 @@ namespace hyp
 
         {
             ActionBinding actionBinding;
-            actionBinding.input.device = InputDevice::Keyboard;
-            actionBinding.input.inputCode = glfwGetKeyScancode(GLFW_KEY_Q);
+            actionBinding.input = KeyboardKey::Q;
             actionBinding.modifier.triggerType = TriggerType::Hold;
             playerInput.addActionBinding("Up"_hs, actionBinding);
         }
 
         {
             ActionBinding actionBinding;
-            actionBinding.input.device = InputDevice::Gamepad;
-            actionBinding.input.inputCode = static_cast<uint32_t>(GamepadInput::Axis_Right_Trigger);
+            actionBinding.input = GamepadAxis::Right_Trigger;
             actionBinding.modifier.axisDirection = AxisDirection::Positive;
             actionBinding.modifier.triggerType = TriggerType::Hold;
             actionBinding.modifier.axisThreshold = 0.5f;
@@ -124,8 +101,7 @@ namespace hyp
 
         {
             ActionBinding actionBinding;
-            actionBinding.input.device = InputDevice::Keyboard;
-            actionBinding.input.inputCode = glfwGetKeyScancode(GLFW_KEY_E);
+            actionBinding.input = KeyboardKey::E;
             actionBinding.modifier.triggerType = TriggerType::Hold;
             playerInput.addActionBinding("Down"_hs, actionBinding);
         }
@@ -134,13 +110,12 @@ namespace hyp
             auto addLookActivationBinding = [&playerInput](MouseButton button)
                 {
                     ActionBinding actionBinding;
-                    actionBinding.input.device = InputDevice::Mouse;
-                    actionBinding.input.inputCode = static_cast<uint32_t>(button);
+                    actionBinding.input = button;
                     actionBinding.modifier.triggerType = TriggerType::Hold;
                     playerInput.addActionBinding("LookActive"_hs, actionBinding);
                 };
-            addLookActivationBinding(MouseButton::Button_Left);
-            addLookActivationBinding(MouseButton::Button_Right);
+            addLookActivationBinding(MouseButton::Left);
+            addLookActivationBinding(MouseButton::Right);
         }
     }
 

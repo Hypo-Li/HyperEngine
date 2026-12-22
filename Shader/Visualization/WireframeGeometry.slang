@@ -57,7 +57,7 @@ uint fetchIndex(uint globalIndex16)
 }
 
 [shader("vertex")]
-VaryingsWireframe VertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
+WireframeVertexOutput VertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 {
     VisualizationWireframeGeometryInstance instance = gInstances[kPushConstants.instanceOffset + instanceId];
 
@@ -76,14 +76,26 @@ VaryingsWireframe VertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_I
 
     float3 localPos = fetchPosition(vertexIndex);
 
-    VaryingsWireframe output;
+    WireframeVertexOutput output;
     output.svPosition = applyIgnoreDepth(computeWireframeClipPosition(localPos, instance.transform), instance.ignoreDepth);
+#if VISUALIZATION_PICK
+    output.pickId = instance.pickId;
+#else
     output.color = instance.color;
+#endif
     return output;
 }
 
+#if VISUALIZATION_PICK
+[shader("fragment")]
+uint FragmentMain(nointerpolation uint pickId : TEXCOORD0) : SV_Target
+{
+    return pickId;
+}
+#else
 [shader("fragment")]
 float4 FragmentMain(VaryingsWireframe input) : SV_Target
 {
     return input.color;
 }
+#endif

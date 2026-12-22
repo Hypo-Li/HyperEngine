@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "MeshRenderer.h"
 #include "../../Mesh/SkeletalMesh.h"
 #include "../../Animation/Animation.h"
@@ -8,7 +9,7 @@
 
 namespace hyp
 {
-    class SkeletalMeshRenderer : public MeshRenderer, public ISocketProvider
+    class HYP_API SkeletalMeshRenderer : public MeshRenderer, public ISocketProvider
     {
         REFLECT_CLASS(SkeletalMeshRenderer)
     public:
@@ -26,7 +27,7 @@ namespace hyp
 
         SkeletalMesh* getMesh() const noexcept override
         {
-            return mSkeletalMesh.get();
+            return mSkeletalMesh;
         }
 
         // 换动画资产: 播放时间重置为 0, 播放/暂停状态不变——不强制换了动画就自动播放,
@@ -35,7 +36,7 @@ namespace hyp
 
         Animation* getAnimation() const noexcept
         {
-            return mAnimation.get();
+            return mAnimation;
         }
 
         void setPlaying(bool playing) noexcept
@@ -51,6 +52,7 @@ namespace hyp
         void setCurrentTime(float time) noexcept
         {
             mCurrentTime = time;
+            mPoseDirty = true;
         }
 
         float getCurrentTime() const noexcept
@@ -80,10 +82,18 @@ namespace hyp
         // 偏移、再乘自己 Entity 的世界矩阵, 得到这个挂点当前的世界变换。不掺被挂物体自己的
         // local 偏移——那部分交给 Transform::getEffectiveParentTransform() 用标准 TRS 公式叠加
         bool getSocketWorldTransform(HString socketName, double3& outPosition, Quaternion& outRotation, float3& outScale) const override;
+        bool getSocketWorldTransform(int32_t socketIndex, double3& outPosition, Quaternion& outRotation, float3& outScale) const;
 
         // 任意骨骼下标的世界变换, boneIndex 越界或没有骨架时返回 false——getSocketWorldTransform()
         // 内部现在也是转调这个(拿到骨骼世界矩阵后再叠加 Socket 自己的固定偏移)。
         bool getBoneWorldTransform(int32_t boneIndex, double3& outPosition, Quaternion& outRotation, float3& outScale) const;
+
+        // 叠加在动画采样后的骨骼局部旋转上, 没有动画时叠加在 bind pose 上, 不修改共享的 Skeleton
+        // 资产。set 是替换当前偏移而不是逐次累加; 骨骼索引无效或四元数无效时返回 false 且不改变姿势。
+        // 下一次 onTick() 自动生效。
+        bool setBoneLocalRotationOffset(int32_t boneIndex, Quaternion offset);
+
+        bool clearBoneLocalRotationOffset(int32_t boneIndex);
 
         // 覆盖某根骨骼这一帧的姿势(世界空间), 参与 uploadSkinningMatricesAtTime() 的计算时
         // 优先于动画采样——RagdollInstance 用这个把物理模拟结果写回骨架。只覆盖位置/旋转,
@@ -122,9 +132,9 @@ namespace hyp
         void rebuildBoneTrackIndexCache();
 
     private:
-        TRef<SkeletalMesh> mSkeletalMesh;
+        SkeletalMesh* mSkeletalMesh = nullptr;
 
-        TRef<Animation> mAnimation;
+        Animation* mAnimation = nullptr;
         bool mPlaying = true;
         float mCurrentTime = 0.0f;
         float mPlaybackSpeed = 1.0f;
@@ -139,6 +149,11 @@ namespace hyp
         // 对应的 Track 下标(-1 表示这根骨骼没有对应 Track)
         std::vector<int32_t> mBoneTrackIndices;
 
+        // 下标对齐骨架的骨骼下标, 由 updateSkinningAllocation() 铺成 identity(表示没有偏移)。
+        std::vector<Quaternion> mBoneLocalRotationOffsets;
+
+        bool mPoseDirty = false;
+
         // 下标对齐骨架的骨骼下标, 跟 mWorldMatricesScratch 一起在 uploadSkinningMatricesAtTime()
         // 里按当前骨骼数 resize——存的是模型空间矩阵(相对这个 Entity), 跟 mWorldMatricesScratch
         // 同一个参考系, 这样参与拓扑序累乘时不需要对被覆盖的骨骼做任何特殊处理。不参与序列化,
@@ -146,5 +161,5 @@ namespace hyp
         std::vector<std::optional<float4x4>> mBoneOverrides;
     };
 
-    template <> Type* Reflection::createType<SkeletalMeshRenderer>();
+    template <> HYP_API Type* Reflection::createType<SkeletalMeshRenderer>();
 }

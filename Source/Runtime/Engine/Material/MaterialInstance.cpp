@@ -3,10 +3,18 @@
 #include "../Config.h"
 #include "../Context.h"
 #include <RenderBase/RenderFrontend.h>
-#include <RenderBase/MaterialProxy.h>
+#include <RenderBase/Proxy/MaterialProxy.h>
+
+#include <algorithm>
+#include <span>
 
 namespace hyp
 {
+    namespace
+    {
+        const MaterialProxy::Attributes kDefaultAttributes;
+    }
+
     REGISTER_CLASS(MaterialInstance)
 
     MaterialInstance::MaterialInstance() :
@@ -14,32 +22,37 @@ namespace hyp
     {
     }
 
-    MaterialInstance::~MaterialInstance()
+    MaterialInstance::~MaterialInstance() = default;
+
+    void MaterialInstance::preDestroy()
     {
         if (mTemplate)
         {
             mTemplate->unregisterInstance(this);
+            mTemplate = nullptr;
         }
-        unrefMaterialShader();
+        mResourceObserver.sync({});
+        Material::preDestroy();
     }
 
     void MaterialInstance::finalizeLoad()
     {
         if (mTemplate)
             mTemplate->registerInstance(this);
+        reconcileParameterOverrides();
         syncResourceObserver();
     }
 
     void MaterialInstance::setTemplate(MaterialTemplate* newTemplate)
     {
+        if (mTemplate == newTemplate)
+            return;
+
         if (mTemplate)
-        {
             mTemplate->unregisterInstance(this);
-            mParameterOverrides.clear();
-            unrefMaterialShader();
-        }
 
         mTemplate = newTemplate;
+        mParameterOverrides.clear();
 
         if (mTemplate)
         {
@@ -47,102 +60,69 @@ namespace hyp
             reconcileParameterOverrides();
         }
         syncResourceObserver();
+        updateMaterialProxy();
     }
 
-    bool MaterialInstance::setParameterOverriddenValue(HString name, const MaterialParameterValue& value)
+    bool MaterialInstance::setParameterOverriddenValue(uint32_t index, const MaterialParameterValue& value)
     {
-        auto it = mParameterOverrides.find(name);
-        if (it == mParameterOverrides.end())
-        {
-            auto defaultValue = mTemplate->getParameterDefaultValue(name);
-            if (defaultValue.has_value())
-            {
-                if (defaultValue->getType() != value.getType())
-                    return false;
-                mParameterOverrides.emplace(name, ParameterOverride{ true, value });
-            }
-        }
-        else
-        {
-            ParameterOverride& parameterOverride = it->second;
-            if (parameterOverride.value.getType() != value.getType())
-                return false;
-            parameterOverride.enabled = true;
-            parameterOverride.value = value;
-        }
-        syncResourceObserver();
+        if (index >= mParameterOverrides.size() || index >= mTemplate->getParameterCount())
+            return false;
+
+        const MaterialParameterType type = value.getType();
+        if (mTemplate->getParameters()[index].value.getType() != type)
+            return false;
+
+        ParameterOverride& parameterOverride = mParameterOverrides[index];
+        const bool sameValue = parameterOverride.value && *parameterOverride.value == value;
+        if (parameterOverride.enabled && sameValue)
+            return true;
+
+        const bool isResource = isTextureParameterType(type) || type == MaterialParameterType::Font;
+        parameterOverride.enabled = true;
+        parameterOverride.value = value;
+        if (isResource && !sameValue)
+            syncResourceObserver();
 
         if (getMaterialProxyHandle().isValid())
-        {
-            updateParameter(name);
-        }
+            updateParameter(index);
 
         return true;
     }
 
-    void MaterialInstance::setParameterOverrideEnabled(HString name, bool enabled)
+    void MaterialInstance::setParameterOverrideEnabled(uint32_t index, bool enabled)
     {
-        auto it = mParameterOverrides.find(name);
-        if (it == mParameterOverrides.end())
+        if (index >= mParameterOverrides.size() || index >= mTemplate->getParameterCount())
+            return;
+
+        ParameterOverride& parameterOverride = mParameterOverrides[index];
+        parameterOverride.enabled = enabled;
+        if (!parameterOverride.value)
         {
-            auto defaultValue = mTemplate->getParameterDefaultValue(name);
-            if (defaultValue.has_value())
-            {
-                mParameterOverrides.emplace(name, ParameterOverride{ enabled, *defaultValue });
-            }
-        }
-        else
-        {
-            it->second.enabled = enabled;
+            parameterOverride.value = mTemplate->getParameters()[index].value;
+            syncResourceObserver();
         }
 
         if (getMaterialProxyHandle().isValid())
-        {
-            updateParameter(name);
-        }
+            updateParameter(index);
     }
 
-    const MaterialInstance::ParameterOverride* MaterialInstance::getParameterOverride(HString name) const
+    const MaterialInstance::ParameterOverride* MaterialInstance::getParameterOverride(uint32_t index) const
     {
-        auto it = mParameterOverrides.find(name);
-        return it != mParameterOverrides.end() ? &it->second : nullptr;
+        return index < mParameterOverrides.size() ? &mParameterOverrides[index] : nullptr;
     }
 
     std::optional<MaterialParameterValue> MaterialInstance::getParameterEffectiveValue(uint32_t index) const
     {
-        auto defaultValue = mTemplate->getParameterDefaultValue(index);
-        if (!defaultValue.has_value())
+        if (!mTemplate || index >= mTemplate->getParameterCount())
             return std::nullopt;
 
-        HString name = mTemplate->getParameterName(index);
-        auto it = mParameterOverrides.find(name);
-        if (it != mParameterOverrides.end() && it->second.enabled)
+        if (index < mParameterOverrides.size())
         {
-            return it->second.value;
+            const ParameterOverride& parameterOverride = mParameterOverrides[index];
+            if (parameterOverride.enabled && parameterOverride.value)
+                return parameterOverride.value;
         }
-        return defaultValue;
-    }
-
-    std::optional<MaterialParameterValue> MaterialInstance::getParameterEffectiveValue(HString name) const
-    {
-        return getParameterEffectiveValue(mTemplate->getParameterIndex(name));
-    }
-
-    void MaterialInstance::setBlendModeOverride(std::optional<BlendMode> blendMode) noexcept
-    {
-        if (mBlendModeOverride == blendMode)
-            return;
-
-        mBlendModeOverride = blendMode;
-        if (getMaterialProxyHandle().isValid())
-        {
-            updateMaterialProxy();
-        }
-    }
-
-    BlendMode MaterialInstance::getEffectiveBlendMode() const noexcept
-    {
-        return mBlendModeOverride.value_or(mTemplate->getBlendMode());
+        return mTemplate->getParameters()[index].value;
     }
 
     void MaterialInstance::setAlphaCutoffOverride(std::optional<float> alphaCutoff) noexcept
@@ -151,15 +131,13 @@ namespace hyp
             return;
 
         mAlphaCutoffOverride = alphaCutoff;
-        if (getMaterialProxyHandle().isValid())
-        {
-            updateMaterialProxy();
-        }
+        if (mTemplate)
+            mTemplate->updateAlphaCutoffParameter(getMaterialProxyHandle(), getEffectiveAlphaCutoff());
     }
 
     float MaterialInstance::getEffectiveAlphaCutoff() const noexcept
     {
-        return mAlphaCutoffOverride.value_or(mTemplate->getAlphaCutoff());
+        return mAlphaCutoffOverride.value_or(mTemplate ? mTemplate->getAlphaCutoff() : MaterialTemplate::kDefaultAlphaCutoff);
     }
 
     void MaterialInstance::setDoubleSidedOverride(std::optional<bool> doubleSided) noexcept
@@ -176,21 +154,28 @@ namespace hyp
 
     bool MaterialInstance::getEffectiveDoubleSided() const noexcept
     {
-        return mDoubleSidedOverride.value_or(mTemplate->isDoubleSided());
+        return mDoubleSidedOverride.value_or(mTemplate ? mTemplate->isDoubleSided() : kDefaultAttributes.doubleSided);
     }
 
     void MaterialInstance::onTemplateUpdated(MaterialTemplate::DirtyFlags dirtyFlags)
     {
-        if (enumHasAnyFlags(dirtyFlags, MaterialTemplate::DirtyFlags::Pipeline))
+        if (enumHasAnyFlags(dirtyFlags, MaterialTemplate::DirtyFlags::Shader))
         {
             reconcileParameterOverrides();
             syncResourceObserver();
-            unrefMaterialShader();
+        }
+
+        if (enumHasAnyFlags(dirtyFlags, MaterialTemplate::DirtyFlags::Pipeline | MaterialTemplate::DirtyFlags::Shader))
+        {
             updateMaterialProxy();
         }
         else if (enumHasAnyFlags(dirtyFlags, MaterialTemplate::DirtyFlags::Parameters))
         {
             updateAllParameters();
+        }
+        else if (enumHasAnyFlags(dirtyFlags, MaterialTemplate::DirtyFlags::AlphaCutoff) && !mAlphaCutoffOverride && mTemplate)
+        {
+            mTemplate->updateAlphaCutoffParameter(getMaterialProxyHandle(), mTemplate->getAlphaCutoff());
         }
     }
 
@@ -201,61 +186,61 @@ namespace hyp
 
     std::vector<MaterialParameter> MaterialInstance::makeEffectiveParameters()
     {
-        auto materialTemplateParams = mTemplate->getParameters();
-        std::vector<MaterialParameter> materialInstanceParams(materialTemplateParams.begin(), materialTemplateParams.end());
-        for (auto& [name, override] : mParameterOverrides)
+        auto materialInstanceParams = mTemplate->makeEffectiveParameterList(getEffectiveAlphaCutoff());
+        const auto parameterCount = mTemplate->getParameterCount();
+        for (uint32_t i = 0; i < mParameterOverrides.size() && i < parameterCount; ++i)
         {
-            if (override.enabled)
-            {
-                uint32_t index = mTemplate->getParameterIndex(name);
-                materialInstanceParams[index].value = override.value;
-            }
+            const ParameterOverride& parameterOverride = mParameterOverrides[i];
+            if (parameterOverride.enabled && parameterOverride.value)
+                materialInstanceParams[i].value = *parameterOverride.value;
         }
 
-        // 私有纹理没有 override 概念, 原样从模板带过来——顺序必须跟
-        // MaterialTemplate::makeParameterMetadata() 一致, shader 里的绑定槽位下标才对得上。
-        auto privateTextures = mTemplate->getPrivateTextures();
-        materialInstanceParams.insert(materialInstanceParams.end(), privateTextures.begin(), privateTextures.end());
         return materialInstanceParams;
     }
 
     void MaterialInstance::createMaterialProxy(MaterialProxyHandle handle)
     {
-        assert(mTemplate);
         MaterialProxy::Attributes attributes;
-        attributes.domain = mTemplate->getMaterialDomain();
-        attributes.shadingModel = mTemplate->getShadingModel();
-        attributes.blendMode = getEffectiveBlendMode();
-        attributes.alphaCutoff = getEffectiveAlphaCutoff();
-        attributes.doubleSided = getEffectiveDoubleSided();
-        attributes.tangentSpaceNormal = mTemplate->isTangentSpaceNormal();
-        attributes.hasVertexPositionOffset = mTemplate->hasVertexPositionOffset();
-        attributes.isTimeDependent = mTemplate->isTimeDependent();
+        MaterialShaderHandle shaderHandle;
+        std::vector<MaterialParameter> effectiveParameters;
+        if (mTemplate)
+        {
+            attributes.domain = mTemplate->getMaterialDomain();
+            attributes.usage = isMaterialUsageSupported(attributes.domain, mTemplate->getMaterialUsage()) ? mTemplate->getMaterialUsage() : MaterialUsage::Default;
+            attributes.shadingModel = mTemplate->getShadingModel();
+            attributes.blendMode = mTemplate->getBlendMode();
+            attributes.ditherOpacityMask = mTemplate->isDitherOpacityMask();
+            attributes.doubleSided = getEffectiveDoubleSided();
+            attributes.tangentSpaceNormal = mTemplate->isTangentSpaceNormal();
+            attributes.anisotropic = mTemplate->isAnisotropic();
+            attributes.hasVertexPositionOffset = mTemplate->hasVertexPositionOffset();
+            attributes.isTimeDependent = mTemplate->isTimeDependent();
+            attributes.decalWriteFlags = mTemplate->getDecalWriteFlags();
+            attributes.implicitDerivatives = mTemplate->requiresImplicitDerivatives();
 
-        mShaderHandle = mTemplate->getOrCreateMaterialShader();
-        syncResourceObserver();
+            shaderHandle = mTemplate->getOrCreateMaterialShader();
+            effectiveParameters = makeEffectiveParameters();
+        }
 
-        auto effectiveParameters = makeEffectiveParameters();
         std::vector<MaterialProxy::Parameter> proxyParams;
         std::vector<std::pair<TextureProxyHandle, SamplerProxyHandle>> textureBindings;
         makeMaterialProxyParameters(effectiveParameters, proxyParams, textureBindings);
 
         auto& renderFrontend = Context::get().getRenderFrontend();
         renderFrontend.enqueueLambda(
-            [shaderHandle = mShaderHandle,
+            [shaderHandle,
             handle,
             attributes,
             parameters = std::move(proxyParams),
             textureBindings = std::move(textureBindings)
             ](FrameContext& context) mutable
             {
-                auto& materialShaderManager = context.getMaterialShaderManager();
-                materialShaderManager.refMaterialShader(shaderHandle);
-
                 auto& proxyManager = context.getProxyManager();
                 resolveTextureBindings(parameters, textureBindings, proxyManager);
 
-                MaterialShader* materialShader = materialShaderManager.getMaterialShader(shaderHandle);
+                std::shared_ptr<MaterialShader> materialShader = shaderHandle.isValid()
+                    ? context.getMaterialShaderManager().getMaterialShader(shaderHandle)
+                    : nullptr;
                 proxyManager.createProxy(
                     handle,
                     attributes,
@@ -266,34 +251,38 @@ namespace hyp
         );
     }
 
-    void MaterialInstance::unrefMaterialShader()
-    {
-        if (!mShaderHandle.isValid())
-            return;
-
-        auto& renderFrontend = Context::get().getRenderFrontend();
-
-        renderFrontend.enqueueLambda(
-            [shaderHandle = mShaderHandle](FrameContext& context)
-            {
-                auto& materialShaderManager = context.getMaterialShaderManager();
-                materialShaderManager.unrefMaterialShader(shaderHandle);
-            }
-        );
-
-        // reset shader handle
-        mShaderHandle = MaterialShaderHandle();
-    }
-
-    void MaterialInstance::updateParameter(HString parameterName)
+    void MaterialInstance::updateParameter(uint32_t index)
     {
         if (!getMaterialProxyHandle().isValid())
             return;
 
-        auto effectiveValueOpt = getParameterEffectiveValue(parameterName);
+        auto effectiveValueOpt = getParameterEffectiveValue(index);
         assert(effectiveValueOpt.has_value());
+
+        const MaterialParameterType type = effectiveValueOpt->getType();
+        if (!isTextureParameterType(type) && type != MaterialParameterType::Font)
+        {
+            MaterialProxy::Parameter proxyParam;
+            proxyParam.type = type;
+            proxyParam.name = mTemplate->getParameterName(index);
+            effectiveValueOpt->visit([&proxyParam](auto&& value)
+            {
+                using ValueType = std::decay_t<decltype(value)>;
+                if constexpr (!is_sampled_texture_v<ValueType> && !std::is_same_v<ValueType, SampledFont>)
+                    proxyParam.value = value;
+            });
+
+            Context::get().getRenderFrontend().enqueueLambda(
+                [proxyHandle = getMaterialProxyHandle(), proxyParam](FrameContext& context)
+                {
+                    context.getProxyManager().getProxy(proxyHandle)->updateParameters(std::span(&proxyParam, 1));
+                }
+            );
+            return;
+        }
+
         std::vector<MaterialParameter> parameters(1);
-        parameters[0].name = parameterName;
+        parameters[0].name = mTemplate->getParameterName(index);
         parameters[0].value = *effectiveValueOpt;
 
         std::vector<MaterialProxy::Parameter> proxyParams;
@@ -342,42 +331,50 @@ namespace hyp
     void MaterialInstance::updateMaterialProxy()
     {
         MaterialProxyHandle proxyHandle = getMaterialProxyHandle();
-        if (!proxyHandle.isValid() || !mTemplate)
+        if (!proxyHandle.isValid())
             return;
 
         MaterialProxy::Attributes attributes;
-        attributes.domain = mTemplate->getMaterialDomain();
-        attributes.shadingModel = mTemplate->getShadingModel();
-        attributes.blendMode = getEffectiveBlendMode();
-        attributes.alphaCutoff = getEffectiveAlphaCutoff();
-        attributes.doubleSided = getEffectiveDoubleSided();
-        attributes.tangentSpaceNormal = mTemplate->isTangentSpaceNormal();
-        attributes.hasVertexPositionOffset = mTemplate->hasVertexPositionOffset();
-        attributes.isTimeDependent = mTemplate->isTimeDependent();
+        MaterialShaderHandle shaderHandle;
+        std::vector<MaterialParameter> effectiveParameters;
+        if (mTemplate)
+        {
+            attributes.domain = mTemplate->getMaterialDomain();
+            attributes.usage = isMaterialUsageSupported(attributes.domain, mTemplate->getMaterialUsage()) ? mTemplate->getMaterialUsage() : MaterialUsage::Default;
+            attributes.shadingModel = mTemplate->getShadingModel();
+            attributes.blendMode = mTemplate->getBlendMode();
+            attributes.ditherOpacityMask = mTemplate->isDitherOpacityMask();
+            attributes.doubleSided = getEffectiveDoubleSided();
+            attributes.tangentSpaceNormal = mTemplate->isTangentSpaceNormal();
+            attributes.anisotropic = mTemplate->isAnisotropic();
+            attributes.hasVertexPositionOffset = mTemplate->hasVertexPositionOffset();
+            attributes.isTimeDependent = mTemplate->isTimeDependent();
+            attributes.decalWriteFlags = mTemplate->getDecalWriteFlags();
+            attributes.implicitDerivatives = mTemplate->requiresImplicitDerivatives();
 
-        mShaderHandle = mTemplate->getOrCreateMaterialShader();
+            shaderHandle = mTemplate->getOrCreateMaterialShader();
+            effectiveParameters = makeEffectiveParameters();
+        }
 
-        auto effectiveParameters = makeEffectiveParameters();
         std::vector<MaterialProxy::Parameter> proxyParams;
         std::vector<std::pair<TextureProxyHandle, SamplerProxyHandle>> textureBindings;
         makeMaterialProxyParameters(effectiveParameters, proxyParams, textureBindings);
 
         auto& renderFrontend = Context::get().getRenderFrontend();
         renderFrontend.enqueueLambda(
-            [shaderHandle = mShaderHandle,
+            [shaderHandle,
             proxyHandle,
             attributes,
             parameters = std::move(proxyParams),
             textureBindings = std::move(textureBindings)
             ](FrameContext& context) mutable
             {
-                auto& materialShaderManager = context.getMaterialShaderManager();
-                materialShaderManager.refMaterialShader(shaderHandle);
-
                 auto& proxyManager = context.getProxyManager();
                 resolveTextureBindings(parameters, textureBindings, proxyManager);
 
-                MaterialShader* materialShader = materialShaderManager.getMaterialShader(shaderHandle);
+                std::shared_ptr<MaterialShader> materialShader = shaderHandle.isValid()
+                    ? context.getMaterialShaderManager().getMaterialShader(shaderHandle)
+                    : nullptr;
                 MaterialProxy* proxy = proxyManager.getProxy(proxyHandle);
                 proxy->update(
                     attributes,
@@ -392,47 +389,45 @@ namespace hyp
     {
         std::vector<MaterialParameterValue> values;
         values.reserve(mParameterOverrides.size());
-        for (const auto& [name, parameterOverride] : mParameterOverrides)
-            values.push_back(parameterOverride.value);
+        for (const ParameterOverride& parameterOverride : mParameterOverrides)
+        {
+            if (parameterOverride.value)
+                values.push_back(*parameterOverride.value);
+        }
         mResourceObserver.sync(values);
     }
 
     void MaterialInstance::reconcileParameterOverrides()
     {
-        if (!mTemplate)
+        std::vector<ParameterOverride> reconciled;
+        if (mTemplate)
         {
-            mParameterOverrides.clear();
-            return;
-        }
-
-        std::unordered_map<HString, ParameterOverride> reconciled;
-        reconciled.reserve(mParameterOverrides.size());
-
-        for (auto& [name, override] : mParameterOverrides)
-        {
-            auto defaultValue = mTemplate->getParameterDefaultValue(name);
-            if (!defaultValue.has_value())
+            std::span<const MaterialParameter> parameters = mTemplate->getParameters();
+            reconciled.resize(parameters.size());
+            for (size_t i = 0; i < parameters.size(); ++i)
             {
-                // case 1：参数已被 Template 删除 → 丢弃 override
-                continue;
-            }
+                reconciled[i].name = parameters[i].name;
 
-            if (defaultValue->getType() != override.value.getType())
-            {
-                // case 2：参数存在但类型改变 → 丢弃 override
-                continue;
-            }
+                auto previous = std::find_if(mParameterOverrides.begin(), mParameterOverrides.end(),
+                    [&parameters, i](const ParameterOverride& candidate) { return candidate.name == parameters[i].name; });
+                if (previous == mParameterOverrides.end() || !previous->value)
+                    continue;
 
-            // case 3：参数存在且类型匹配 → 保留 override
-            reconciled.emplace(name, override);
+                // 参数已被 Template 删除或类型改变 → 丢弃 override; 名字和类型都匹配才保留
+                if (previous->value->getType() == parameters[i].value.getType())
+                {
+                    reconciled[i].enabled = previous->enabled;
+                    reconciled[i].value = std::move(previous->value);
+                }
+            }
         }
-
         mParameterOverrides = std::move(reconciled);
     }
 
     template <> Type* Reflection::createType<MaterialInstance::ParameterOverride>()
     {
         auto s = new TStructure<MaterialInstance::ParameterOverride>("MaterialInstance.ParameterOverride");
+        s->addProperty("Name", &MaterialInstance::ParameterOverride::name);
         s->addProperty("Enabled", &MaterialInstance::ParameterOverride::enabled);
         s->addProperty("Value", &MaterialInstance::ParameterOverride::value);
         return s;
@@ -442,9 +437,8 @@ namespace hyp
     {
         auto c = new TClass<MaterialInstance, Material>("MaterialInstance");
         c->setDisplayName("Material Instance");
-        c->addProperty("Template", &MaterialInstance::mTemplate);
+        c->addProperty("Template", &MaterialInstance::mTemplate)->addAttribute(attr::AssetPicker{});
         c->addProperty("Parameter Overrides", &MaterialInstance::mParameterOverrides);
-        c->addProperty("Blend Mode Override", &MaterialInstance::mBlendModeOverride);
         c->addProperty("Alpha Cutoff Override", &MaterialInstance::mAlphaCutoffOverride);
         c->addProperty("Double Sided Override", &MaterialInstance::mDoubleSidedOverride);
         return c;

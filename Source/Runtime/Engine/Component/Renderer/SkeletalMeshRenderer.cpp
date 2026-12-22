@@ -4,7 +4,7 @@
 #include "../../Context.h"
 
 #include <RenderBase/RenderFrontend.h>
-#include <Renderer/MeshRenderProxy.h>
+#include <Renderer/Proxy/Drawable/SkeletalMeshRenderProxy.h>
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +16,8 @@ namespace hyp
 {
     namespace
     {
+        const Quaternion kIdentityRotation(1.0f, 0.0f, 0.0f, 0.0f);
+
         // 结果矩阵不是单纯的 TRS(骨骼链上非等比缩放可能带来切变), decompose 是唯一能安全
         // 拆出 pos/rot/scale 的路——getBoneWorldTransform()/getSocketWorldTransform() 共用。
         void decomposeWorldMatrix(const double4x4& worldMatrix, double3& outPosition, Quaternion& outRotation, float3& outScale)
@@ -37,6 +39,7 @@ namespace hyp
 
     void SkeletalMeshRenderer::onRegister()
     {
+        createRenderProxy<ProxyType::Skeletal_Mesh_Render>();
         MeshRenderer::onRegister();
         getEntity()->getTransform().setSocketProvider(this);
         updateSkinningAllocation();
@@ -48,6 +51,7 @@ namespace hyp
         getEntity()->getTransform().setSocketProvider(nullptr);
 
         MeshRenderer::onUnregister();
+        destroyRenderProxy<ProxyType::Skeletal_Mesh_Render>();
     }
 
     void SkeletalMeshRenderer::updateSkinningAllocation()
@@ -61,11 +65,12 @@ namespace hyp
 
         Skeleton* skeleton = mSkeletalMesh ? mSkeletalMesh->getSkeleton() : nullptr;
         uint32_t boneCount = skeleton ? skeleton->getBoneCount() : 0;
+        mBoneLocalRotationOffsets.assign(boneCount, kIdentityRotation);
 
         Context::get().getRenderFrontend().enqueueLambda(
-            [proxyHandle = getProxyHandle(), boneCount](FrameContext& context)
+            [proxyHandle = SkeletalMeshRenderProxyHandle(getProxyHandle()), boneCount](FrameContext& context)
             {
-                MeshRenderProxy* proxy = context.getProxyManager().getProxy(proxyHandle);
+                SkeletalMeshRenderProxy* proxy = context.getProxyManager().getProxy(proxyHandle);
                 proxy->freeSkinning();
                 if (boneCount > 0)
                     proxy->allocateSkinning(boneCount);
@@ -79,30 +84,33 @@ namespace hyp
 
     void SkeletalMeshRenderer::onTick(float deltaTime)
     {
-        // 没有动画或者暂停时姿势不会变, 不重复计算/上传——只有 mCurrentTime 真的推进了才值得
-        // 重算一遍蒙皮矩阵
-        if (!mSkeletalMesh || !mAnimation || !mPlaying)
+        if (!mSkeletalMesh)
             return;
 
-        float previousTime = mCurrentTime;
-        mCurrentTime += deltaTime * mPlaybackSpeed;
-        float duration = mAnimation->getDuration();
-        if (mAnimation->isLooping() && duration > 0.0f)
+        // 姿势只在动画时间推进或骨骼偏移改动时才会变, 其余帧不重复计算/上传
+        bool timeAdvanced = false;
+        if (mAnimation && mPlaying)
         {
-            mCurrentTime = std::fmod(mCurrentTime, duration);
-            if (mCurrentTime < 0.0f)
-                mCurrentTime += duration;
-        }
-        else
-        {
-            mCurrentTime = std::clamp(mCurrentTime, 0.0f, duration);
+            float previousTime = mCurrentTime;
+            mCurrentTime += deltaTime * mPlaybackSpeed;
+            float duration = mAnimation->getDuration();
+            if (mAnimation->isLooping() && duration > 0.0f)
+            {
+                mCurrentTime = std::fmod(mCurrentTime, duration);
+                if (mCurrentTime < 0.0f)
+                    mCurrentTime += duration;
+            }
+            else
+            {
+                mCurrentTime = std::clamp(mCurrentTime, 0.0f, duration);
+            }
+
+            // 非循环动画播完之后每帧都会钳制到同一个 duration 值——时间没变说明姿势也不会变
+            timeAdvanced = mCurrentTime != previousTime;
         }
 
-        // 非循环动画播完之后每帧都会钳制到同一个 duration 值——时间没变说明姿势也不会变
-        if (mCurrentTime == previousTime)
-            return;
-
-        uploadSkinningMatricesAtTime(mCurrentTime);
+        if (timeAdvanced || mPoseDirty)
+            uploadSkinningMatricesAtTime(mCurrentTime);
     }
 
     void SkeletalMeshRenderer::uploadSkinningMatricesAtTime(float time)
@@ -121,6 +129,8 @@ namespace hyp
         uint32_t boneCount = skeleton->getBoneCount();
         mWorldMatricesScratch.resize(boneCount); // 骨骼数没变时是 no-op, 不重新分配
         mBoneOverrides.resize(boneCount); // 同上; 新增的骨骼默认无覆盖
+        assert(mBoneLocalRotationOffsets.size() == boneCount);
+        mPoseDirty = false;
         std::vector<float4x4>& worldMatrices = mWorldMatricesScratch;
         std::vector<float3x4> skinningMatrices(boneCount);
 
@@ -142,6 +152,9 @@ namespace hyp
                 float3 scale = bone.localScale;
                 if (mAnimation)
                     mAnimation->sampleBone(mBoneTrackIndices[i], time, position, rotation, scale);
+
+                // 偏移使用骨骼局部轴, 在动画采样之后相乘; 世界空间物理覆盖仍有最高优先级。
+                rotation = rotation * mBoneLocalRotationOffsets[i];
 
                 // TRS 直接组装, 不走 translate()/scale() 各自构造单位矩阵再做两次完整 4x4×4x4
                 // 矩阵乘法那条路——旋转矩阵按列乘缩放系数、平移直接放进第 4 列就是完整的局部矩阵,
@@ -173,9 +186,9 @@ namespace hyp
         getEntity()->getTransform().markChildrenWorldDirty();
 
         Context::get().getRenderFrontend().enqueueLambda(
-            [proxyHandle = getProxyHandle(), skinningMatrices = std::move(skinningMatrices)](FrameContext& context) mutable
+            [proxyHandle = SkeletalMeshRenderProxyHandle(getProxyHandle()), skinningMatrices = std::move(skinningMatrices)](FrameContext& context) mutable
             {
-                MeshRenderProxy* proxy = context.getProxyManager().getProxy(proxyHandle);
+                SkeletalMeshRenderProxy* proxy = context.getProxyManager().getProxy(proxyHandle);
                 proxy->updateSkinningMatrices(std::move(skinningMatrices));
             }
         );
@@ -189,6 +202,15 @@ namespace hyp
 
         int32_t socketIndex = skeleton->findSocketIndex(socketName);
         if (socketIndex < 0)
+            return false;
+
+        return getSocketWorldTransform(socketIndex, outPosition, outRotation, outScale);
+    }
+
+    bool SkeletalMeshRenderer::getSocketWorldTransform(int32_t socketIndex, double3& outPosition, Quaternion& outRotation, float3& outScale) const
+    {
+        Skeleton* skeleton = mSkeletalMesh ? mSkeletalMesh->getSkeleton() : nullptr;
+        if (!skeleton || socketIndex < 0 || static_cast<uint32_t>(socketIndex) >= skeleton->getSocketCount())
             return false;
 
         const Skeleton::Socket& socket = skeleton->getSocket(static_cast<uint32_t>(socketIndex));
@@ -208,6 +230,30 @@ namespace hyp
 
         double4x4 worldMatrix = getEntity()->getTransform().getWorldMatrix() * double4x4(mWorldMatricesScratch[boneIndex]);
         decomposeWorldMatrix(worldMatrix, outPosition, outRotation, outScale);
+        return true;
+    }
+
+    bool SkeletalMeshRenderer::setBoneLocalRotationOffset(int32_t boneIndex, Quaternion offset)
+    {
+        if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= mBoneLocalRotationOffsets.size())
+            return false;
+
+        float lengthSquared = glm::dot(offset, offset);
+        if (!std::isfinite(lengthSquared) || lengthSquared <= 0.0f)
+            return false;
+
+        mBoneLocalRotationOffsets[boneIndex] = glm::normalize(offset);
+        mPoseDirty = true;
+        return true;
+    }
+
+    bool SkeletalMeshRenderer::clearBoneLocalRotationOffset(int32_t boneIndex)
+    {
+        if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= mBoneLocalRotationOffsets.size())
+            return false;
+
+        mBoneLocalRotationOffsets[boneIndex] = kIdentityRotation;
+        mPoseDirty = true;
         return true;
     }
 
@@ -252,9 +298,9 @@ namespace hyp
         if (mSkeletalMesh == newMesh)
             return;
 
-        TRef<SkeletalMesh> oldMesh = mSkeletalMesh;
+        SkeletalMesh* oldMesh = mSkeletalMesh;
         mSkeletalMesh = newMesh;
-        onMeshChanged(oldMesh.get());
+        onMeshChanged(oldMesh);
         updateSkinningAllocation();
     }
 
@@ -268,9 +314,9 @@ namespace hyp
         if (getProxyHandle().isValid())
         {
             Context::get().getRenderFrontend().enqueueLambda(
-                [proxyHandle = getProxyHandle()](FrameContext& context)
+                [proxyHandle = SkeletalMeshRenderProxyHandle(getProxyHandle())](FrameContext& context)
                 {
-                    MeshRenderProxy* proxy = context.getProxyManager().getProxy(proxyHandle);
+                    SkeletalMeshRenderProxy* proxy = context.getProxyManager().getProxy(proxyHandle);
                     if (proxy)
                         proxy->markSkinningDiscontinuous();
                 }
@@ -300,10 +346,20 @@ namespace hyp
     {
         auto c = new TClass<SkeletalMeshRenderer, MeshRenderer>("SkeletalMeshRenderer");
         c->setDisplayName("Skeletal Mesh Renderer");
-        c->addProperty("Skeletal Mesh", &SkeletalMeshRenderer::mSkeletalMesh);
-        c->addProperty("Animation", &SkeletalMeshRenderer::mAnimation);
-        c->addProperty("Playing", &SkeletalMeshRenderer::mPlaying);
-        c->addProperty("Playback Speed", &SkeletalMeshRenderer::mPlaybackSpeed);
+        const auto hasAnimation = [](const Object& object)
+        {
+            return static_cast<const SkeletalMeshRenderer&>(object).getAnimation() != nullptr;
+        };
+
+        c->addProperty("Skeletal Mesh", &SkeletalMeshRenderer::mSkeletalMesh)->addAttribute(attr::AssetPicker{})
+            ->setCustomSetter(&SkeletalMeshRenderer::setMesh)
+            ->addAttribute(attr::Affects::members(&MeshRenderer::mOverrideMaterials))
+            ->addAttribute(attr::DisplayPriority{ -1 });
+        c->addProperty("Animation", &SkeletalMeshRenderer::mAnimation)->addAttribute(attr::AssetPicker{})->setCustomSetter(&SkeletalMeshRenderer::setAnimation);
+        c->addProperty("Playing", &SkeletalMeshRenderer::mPlaying)->addAttribute(attr::EnableIf(hasAnimation));
+        c->addProperty("Playback Speed", &SkeletalMeshRenderer::mPlaybackSpeed)
+            ->addAttribute(attr::EnableIf(hasAnimation))
+            ->addAttribute(attr::Format("%.2f"));
         return c;
     }
 }

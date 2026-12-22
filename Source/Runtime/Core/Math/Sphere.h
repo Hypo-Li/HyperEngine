@@ -9,6 +9,7 @@ namespace hyp
     public:
         using Vector3 = TVector3<T>;
 
+        // A negative radius denotes an empty sphere; zero denotes a point.
         TSphere() :
             mCenter(static_cast<T>(0)),
             mRadius(std::numeric_limits<T>::lowest())
@@ -31,7 +32,7 @@ namespace hyp
 
         }
 
-        bool operator==(const TSphere& other)
+        bool operator==(const TSphere& other) const noexcept
         {
             return mCenter == other.mCenter && mRadius == other.mRadius;
         }
@@ -43,35 +44,28 @@ namespace hyp
 
         TSphere& operator+=(const TSphere& other)
         {
-            if (mRadius == static_cast<T>(0))
+            if (other.mRadius < static_cast<T>(0))
+                return *this;
+
+            if (mRadius < static_cast<T>(0))
             {
                 *this = other;
                 return *this;
             }
 
-            Vector3 toOther = other.mCenter - mCenter;
-            T distSqr = Math::dot(toOther, toOther);
-
-            if (Math::square(mRadius - other.mRadius) + 1e-4f >= distSqr)
+            const Vector3 toOther = other.mCenter - mCenter;
+            const T dist = Math::length(toOther);
+            if (dist + mRadius <= other.mRadius)
             {
-                if (mRadius < other.mRadius)
-                {
-                    *this = other;
-                }
+                *this = other;
+                return *this;
             }
-            else
-            {
-                T dist = std::sqrt(distSqr);
+            if (dist + other.mRadius <= mRadius)
+                return *this;
 
-                TSphere newSphere(mCenter, (dist + other.mRadius + mRadius) * static_cast<T>(0.5));
-                if (dist > 1e-8f)
-                {
-                    newSphere.mCenter += toOther * ((newSphere.mRadius - mRadius) / dist);
-                }
-
-                *this = newSphere;
-            }
-
+            const T radius = (dist + mRadius + other.mRadius) * static_cast<T>(0.5);
+            mCenter += toOther * ((radius - mRadius) / dist);
+            mRadius = radius;
             return *this;
         }
 

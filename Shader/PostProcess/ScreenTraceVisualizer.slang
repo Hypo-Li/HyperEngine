@@ -10,7 +10,7 @@
 #include "../Material/ShadingParams.slang"
 
 [[vk::binding(0, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(1, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -20,6 +20,8 @@ Texture2D<float4> GbufferCImage;
 
 [[vk::binding(3, 2)]]
 Texture2D<float4> GbufferDImage;
+[[vk::binding(11, 2)]]
+Texture2D<uint> GbufferEImage;
 
 [[vk::binding(4, 2)]]
 DepthTexture2D SceneDepthImage;
@@ -84,10 +86,11 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
     if (sceneDepth == 0)
         return float4(0, 0, 0, 1);
 
-    uint2 gbufferA = GbufferAImage[uint2(svPosition.xy)];
+    float4 gbufferA = GbufferAImage[uint2(svPosition.xy)];
     float4 gbufferB = GbufferBImage[uint2(svPosition.xy)];
     float4 gbufferC = GbufferCImage[uint2(svPosition.xy)];
     float4 gbufferD = GbufferDImage[uint2(svPosition.xy)];
+    uint gbufferE = GbufferEImage[uint2(svPosition.xy)];
 
     float2 uv = svPosition.xy / uViewData.resolution.xy;
     float4 fragPosCS = float4(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0, sceneDepth, 1);
@@ -96,7 +99,7 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
     float3 viewDirVS = normalize(-fragPosVS.xyz);
     float3 viewDirWS = mul(uViewData.worldToViewRot, viewDirVS);
 
-    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, viewDirWS);
+    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, gbufferE, viewDirWS);
     if (sp.shadingModel == ShadingModel::Unlit)
         return float4(0, 0, 0, 1);
 

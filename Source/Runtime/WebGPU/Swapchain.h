@@ -49,7 +49,7 @@ namespace hyp::wgpu
         WGPUPresentMode mPresentMode = WGPUPresentMode_Fifo;
         uint2 mExtent = { 0, 0 };
 
-        TRef<Texture> mCurrentTexture;
-        TRef<TextureView> mCurrentTextureView;
+        TRefCountPtr<Texture> mCurrentTexture;
+        TRefCountPtr<TextureView> mCurrentTextureView;
     };
 }

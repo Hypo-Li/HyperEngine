@@ -2,7 +2,7 @@
 #include "Memory.h"
 
 #include <Core/Common/HString.h>
-#include <Core/Common/Refable.h>
+#include <Core/Common/RefCounted.h>
 #include <Core/Common/EnumBitwise.h>
 
 namespace hyp::rhi
@@ -17,6 +17,7 @@ namespace hyp::rhi
         Index           = 1 << 4,
         Vertex          = 1 << 5,
         Indirect        = 1 << 6,
+        Query_Resolve   = 1 << 7,
     };
     ENABLE_ENUM_CLASS_BITWISE(BufferUsage)
 
@@ -29,7 +30,7 @@ namespace hyp::rhi
     };
 
     class Device;
-    class Buffer : public Refable
+    class Buffer : public RefCounted
     {
         friend class Device;
     public:

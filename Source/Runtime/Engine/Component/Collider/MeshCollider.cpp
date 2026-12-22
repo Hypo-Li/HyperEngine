@@ -19,8 +19,10 @@ namespace hyp
     {
         auto c = new TClass<MeshCollider, Collider>("MeshCollider");
         c->setDisplayName("Mesh Collider");
-        c->addProperty("Mesh", &MeshCollider::mMesh);
-        c->addProperty("LOD Level", &MeshCollider::mLODLevel);
+        c->addProperty("Mesh", &MeshCollider::mMesh)->addAttribute(attr::AssetPicker{})
+            ->setCustomSetter(&MeshCollider::setMesh)
+            ->addAttribute(attr::Affects::members(&MeshCollider::mLODLevel));
+        c->addProperty("LOD Level", &MeshCollider::mLODLevel)->setCustomSetter(&MeshCollider::setLODLevel);
         return c;
     }
 }

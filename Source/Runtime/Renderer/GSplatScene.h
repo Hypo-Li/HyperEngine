@@ -42,7 +42,7 @@ namespace hyp
 
     private:
         RenderBackend& mRenderBackend;
-        TRef<rhi::Buffer> mSplatDataBuffer;
+        TRefCountPtr<rhi::Buffer> mSplatDataBuffer;
 
         struct GSplatInfo
         {

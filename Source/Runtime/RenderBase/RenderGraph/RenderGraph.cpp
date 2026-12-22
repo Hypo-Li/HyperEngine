@@ -1,4 +1,6 @@
-#include "RenderGraph.h"
+#include <RenderBase/RenderGraph/RenderGraph.h>
+#include <RenderBase/FrameContext.h>
+#include <RenderBase/RenderBackend.h>
 
 #include <algorithm>
 #include <sstream>
@@ -184,7 +186,8 @@ namespace hyp::rg
         mDAG(mArena),
         mResources(StlAllocator<VirtualResource*>(mArena)),
         mResourceNodes(StlAllocator<ResourceNode*>(mArena)),
-        mPassNodes(StlAllocator<PassNode*>(mArena))
+        mPassNodes(StlAllocator<PassNode*>(mArena)),
+        mDebugGroups(StlAllocator<DebugGroupNode>(mArena))
     {
         mResources.reserve(256);
         mResourceNodes.reserve(256);
@@ -314,14 +317,94 @@ namespace hyp::rg
         mTransientResources.destroyUselessResources();
     }
 
+    void RenderGraph::pushDebugGroup(HString name, float4 color)
+    {
+        const int32_t groupId = static_cast<int32_t>(mDebugGroups.size());
+        mDebugGroups.push_back(DebugGroupNode{ name, color, mCurrentDebugGroup });
+        mCurrentDebugGroup = groupId;
+    }
+
+    void RenderGraph::popDebugGroup() noexcept
+    {
+        assert(mCurrentDebugGroup >= 0);
+        mCurrentDebugGroup = mDebugGroups[mCurrentDebugGroup].parent;
+    }
+
+    void RenderGraph::transitionDebugGroup(rhi::CommandList& cmdList, int32_t& activeGroup, int32_t targetGroup) const
+    {
+        if (activeGroup == targetGroup)
+            return;
+
+        auto depthOf = [&](int32_t id)
+        {
+            uint32_t depth = 0;
+            while (id >= 0)
+            {
+                ++depth;
+                id = mDebugGroups[id].parent;
+            }
+            return depth;
+        };
+
+        uint32_t activeDepth = depthOf(activeGroup);
+        uint32_t targetDepth = depthOf(targetGroup);
+
+        int32_t a = activeGroup;
+        int32_t b = targetGroup;
+        while (activeDepth > targetDepth)
+        {
+            cmdList.endDebugGroup();
+            a = mDebugGroups[a].parent;
+            --activeDepth;
+        }
+
+        std::vector<int32_t> toOpen;
+        while (targetDepth > activeDepth)
+        {
+            toOpen.push_back(b);
+            b = mDebugGroups[b].parent;
+            --targetDepth;
+        }
+
+        while (a != b)
+        {
+            cmdList.endDebugGroup();
+            a = mDebugGroups[a].parent;
+            toOpen.push_back(b);
+            b = mDebugGroups[b].parent;
+        }
+
+        for (auto it = toOpen.rbegin(); it != toOpen.rend(); ++it)
+        {
+            const DebugGroupNode& group = mDebugGroups[*it];
+            cmdList.beginDebugGroup(group.name, group.color);
+        }
+
+        activeGroup = targetGroup;
+    }
+
     void RenderGraph::execute(ExecuteContext& context)
     {
+        FrameContext& frameContext = context.getRenderBackend().getFrameContext();
+        rhi::CommandList& cmdList = context.getCommandList();
+        int32_t activeDebugGroup = -1;
         for (PassNode* passNode : mPassNodes)
         {
             if (passNode->isCulled())
                 break;
-            passNode->execute(context);
+            transitionDebugGroup(cmdList, activeDebugGroup, passNode->getDebugGroupId());
+            if (frameContext.isTimingCapture())
+            {
+                Timer timer;
+                timer.start();
+                passNode->execute(context);
+                timer.stop();
+                frameContext.recordPassTiming(passNode->getPass()->getName(), static_cast<float>(timer.totalSeconds() * 1000.0));
+            }
+            else
+                passNode->execute(context);
         }
+        transitionDebugGroup(cmdList, activeDebugGroup, -1);
     }
 
     BufferHandle RenderGraph::importBuffer(HString name, BufferResource::PhysicalResource* physicalResource)
@@ -461,6 +544,8 @@ namespace hyp::rg
             mArena.destroy(passNode);
         }
         mPassNodes.clear();
+        mDebugGroups.clear();
+        mCurrentDebugGroup = -1;
     }
 
     void RenderGraph::setupGraphicsPassAttachments(PassNode* passNode)
@@ -879,50 +964,53 @@ namespace hyp::rg
                     }
                 }
 
-                // 对于导入纹理，如果本次访问是资源的最后一次访问，需要生成 post barrier
-                // 把纹理从当前 layout 转回 default layout，以便下一帧/外部代码继续使用。
-                // 同样使用逐步覆盖法，从后向前遍历历史记录，覆盖整个纹理范围。
-                if (textureResource->isImported() && passNode == textureResource->getLastPass())
+            }
+        }
+
+        // 每张导入纹理只在它的最后一个 pass 里生成一次 post barrier
+        ArenaVector<TextureResource*> handledTextures{ StlAllocator<TextureResource*>(mArena) };
+        for (const auto& dependencyRecord : pass->getDependencyRecords())
+        {
+            VirtualResource* resource = getResource(dependencyRecord.resource);
+            TextureResource* textureResource = nullptr;
+            if (resource->getType() == ResourceType::Texture)
+                textureResource = static_cast<TextureResource*>(resource);
+            else if (resource->getType() == ResourceType::SubTexture)
+                textureResource = static_cast<SubTextureResource*>(resource)->getTextureResource();
+
+            if (!textureResource || !textureResource->isImported() || textureResource->getLastPass() != passNode)
+                continue;
+            if (std::find(handledTextures.begin(), handledTextures.end(), textureResource) != handledTextures.end())
+                continue;
+            handledTextures.push_back(textureResource);
+
+            rhi::TextureBarrier barrier;
+            barrier.texture = &textureResource->getPhysicalResource()->getTexture();
+            barrier.newState = textureResource->getDefaultState();
+
+            // 整帧未被访问的 subresource 一直在 default layout, 所以不要求覆盖整张纹理
+            SubresourceRangeSet findedRangeSet(mArena);
+            auto accessRecords = textureResource->getAccessRecords();
+            for (auto it = accessRecords.rbegin(); it != accessRecords.rend(); ++it)
+            {
+                barrier.oldState = inferTextureState(
+                    it->usage,
+                    it->accessType,
+                    it->range.aspect,
+                    it->passNode->getPass()->getType()
+                );
+
+                auto differences = subtractSubresourceRangeSet(it->range, findedRangeSet);
+                for (auto& diff : differences)
                 {
-                    barrier.newState = textureResource->getDefaultState();
+                    findedRangeSet.insert(diff);
 
-                    findedRangeSet.clear();
-                    auto& allRange = textureResource->getPhysicalResource()->getDesc().range;
-                    for (auto it = recordIt; it != accessRecords.rend(); ++it)
+                    if (barrier.oldState != barrier.newState)
                     {
-                        auto& prevRecord = *it;
-
-                        barrier.oldState = inferTextureState(
-                            prevRecord.usage,
-                            prevRecord.accessType,
-                            prevRecord.range.aspect,
-                            prevRecord.passNode->getPass()->getType()
-                        );
-                        const bool dontNeedBarrier = barrier.oldState == barrier.newState;
-
-                        auto differences = subtractSubresourceRangeSet(prevRecord.range, findedRangeSet);
-                        for (auto& diff : differences)
-                        {
-                            findedRangeSet.insert(diff);
-
-                            if (!dontNeedBarrier)
-                            {
-                                barrier.range = diff;
-                                mTransientResources.addPostPassTextureBarrier(barrier);
-                                ++postTextureBarrierCount;
-                            }
-                        }
-
-                        auto ranges = findedRangeSet.getRanges();
-                        if (ranges.size() == 1 && subresourceRangeEqual(ranges[0], allRange))
-                        {
-                            break;
-                        }
+                        barrier.range = diff;
+                        mTransientResources.addPostPassTextureBarrier(barrier);
+                        ++postTextureBarrierCount;
                     }
-
-                    // 暂时假设导入纹理的每个subresource必定会在帧中使用
-                    auto ranges = findedRangeSet.getRanges();
-                    assert(ranges.size() == 1 && subresourceRangeEqual(ranges[0], allRange));
                 }
             }
         }

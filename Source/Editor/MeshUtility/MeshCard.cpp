@@ -628,7 +628,7 @@ MeshCardBakeResult bakeMeshCardsCore(StaticMesh* mesh, const MeshBVH& bvh, const
     constexpr uint32_t kSourceLODLevel = 0;
 
     float3 meshCardsBoundsMin, meshCardsBoundsMax;
-    computeMeshCardsBounds(mesh->getOrUpdateBoundingBox(), meshCardsBoundsMin, meshCardsBoundsMax);
+    computeMeshCardsBounds(mesh->getOrUpdateBounds().getBox(), meshCardsBoundsMin, meshCardsBoundsMax);
 
     const MeshTwoSidedInfo twoSidedInfo = buildMeshTwoSidedInfo(mesh, kSourceLODLevel);
     const bool mostlyTwoSided = twoSidedInfo.mostlyTwoSided;
@@ -708,7 +708,7 @@ MeshCardBakeResult bakeMeshCardsCore(StaticMesh* mesh, const MeshBVH& bvh, const
     // (MeshSDFScene.slang 的深度可见性检查)会正确地拒绝这些点、退化成中性灰兜底。判定阈值
     // 是"双面三角形占比 >= 25%"(见 buildTwoSidedInfo), 实心网格如果材质误标成双面就会踩中。
     // 卡片总数和这个判定结果直接决定 surface cache 的覆盖率, 出现大面积兜底灰时先看这两个值
-    LOG_INFO("bakeMeshCards: {} cards, mostlyTwoSided={} (双面占比 >=25% 会跳过深度剥层, 每方向只留最外层卡)",
+    LOG_INFO("bakeMeshCards: {} cards, mostlyTwoSided={} (a two-sided ratio >= 25% skips depth peeling and keeps only the outermost card per direction)",
         cards.size(), mostlyTwoSided);
 
     MeshCardBakeResult result;

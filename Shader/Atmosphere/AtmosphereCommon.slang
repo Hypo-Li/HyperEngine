@@ -23,7 +23,7 @@ struct AtmosphereParameters
     float bottomRadiusKm;
     float topRadiusKm;
     float3 groundAlbedo;
-    float padding0;
+    float ellipsoidScaleZ;
     float3 sun0Direction;
     float padding1;
     float3 sun0Intensity;
@@ -31,6 +31,7 @@ struct AtmosphereParameters
     float3 sun1Direction;
     float padding3;
     float3 sun1Intensity;
+    float planetOriginHeightKm;
 };
 
 // 不做贴地 clamp 的版本——供只需要"这个点真实在哪"的高度/阴影测试调用(现推曲面点世界坐标、
@@ -38,15 +39,23 @@ struct AtmosphereParameters
 float3 getWorldPosUnclamped(in AtmosphereParameters atmosphere, in WorldCoord localPos)
 {
     float3 localPosKm = localPos.tile * (WORLD_TILE_SIZE * 0.001) + localPos.offset * 0.001;
-    return localPosKm + float3(0, 0, atmosphere.bottomRadiusKm);
+    return localPosKm + float3(0, 0, atmosphere.planetOriginHeightKm);
 }
 
 float3 getWorldPos(in AtmosphereParameters atmosphere, in WorldCoord localPos)
 {
     float3 worldPos = getWorldPosUnclamped(atmosphere, localPos);
+    worldPos.z *= atmosphere.ellipsoidScaleZ;
     float viewHeight = length(worldPos);
-    float3 upVector = worldPos / viewHeight;
+    float3 upVector = viewHeight > 1e-6 ? worldPos / viewHeight : float3(0, 0, 1);
     return upVector * max(viewHeight, atmosphere.bottomRadiusKm + 0.005);
+}
+
+float3 scaleWorldDir(in AtmosphereParameters atmosphere, in float3 worldDir, out float worldDirScaleFactor)
+{
+    const float3 worldDirScaled = float3(worldDir.xy, worldDir.z * atmosphere.ellipsoidScaleZ);
+    worldDirScaleFactor = length(worldDirScaled);
+    return worldDirScaled / worldDirScaleFactor;
 }
 
 // return distance from ro to closest intersection with sphere
@@ -332,7 +341,7 @@ void rayMarchAtmosphere(
         tMax = max(0.0, tBottom);
 #ifdef RAY_MARCHING_WITH_DEPTH
     if (sceneDepth > 0.0)
-        tMax = min(sceneDepth, tmax);
+        tMax = min(sceneDepth, tMax);
 #endif
     tMax = min(tMax, tMaxMax);
 

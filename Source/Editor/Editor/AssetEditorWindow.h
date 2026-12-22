@@ -10,6 +10,8 @@ namespace hyp::ed
 {
     class UndoStack;
 
+    inline constexpr const char* kDetailsWindowRole = "Details";
+
     // 编辑单个资产的窗口的公共基类——用资产的 Guid 当 ImGui 窗口 ID、资产名字当标题, 这样
     // 标题重名也不会冲突。UndoStack 由所属 AssetEditorTab 构造时直接传引用进来——同一个
     // tab 以后如果拆出多个子面板, 共用的是同一份历史, 不是各自独立的, 见 AssetEditorTab
@@ -20,7 +22,8 @@ namespace hyp::ed
     class AssetEditorWindow : public EditorWindow
     {
     public:
-        AssetEditorWindow(Asset& asset, UndoStack& undoStack, ImGuiWindowFlags flags = ImGuiWindowFlags_None);
+        // role 非空时标题就是 role(不带资产名和脏标记)、窗口 ID 追加 ".role", 让同一个资产的 tab 里可以有多个窗口
+        AssetEditorWindow(Asset& asset, UndoStack& undoStack, std::string role = {}, ImGuiWindowFlags flags = ImGuiWindowFlags_None);
 
         // 标题栏尾巴加/去掉一个脏标记星号, 只在 mAsset.isDirty() 翻转时调 setTitle()
         void draw() override;
@@ -47,6 +50,7 @@ namespace hyp::ed
     private:
         Asset& mAsset;
         UndoStack& mUndoStack;
+        std::string mRole;
         bool mLastKnownDirty = false;
     };
 }

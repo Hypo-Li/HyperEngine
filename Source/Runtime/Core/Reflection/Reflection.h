@@ -1,6 +1,8 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <unordered_map>
 #include <string>
+#include <string_view>
 
 #include "Type.h"
 #include "Class.h"
@@ -20,7 +22,7 @@ namespace hyp
         template <typename T>
         static Type* getType();
 
-        static Type* getType(HString typeName);
+        HYP_API static Type* getType(HString typeName);
 
         template <typename T>
         static Fundamental* getFundamental();
@@ -34,16 +36,20 @@ namespace hyp
         template <typename T>
         static Class* getClass();
 
-        static Class* getClass(HString className);
+        HYP_API static Class* getClass(HString className);
 
         template <typename T>
         static Special* getSpecial();
 
-        static void collectTypes();
+        HYP_API static void collectTypes();
+
+        HYP_API static const std::vector<Class*>& getClasses();
 
     private:
         template <typename T>
         static Type* getOrCreateType();
+
+        HYP_API static Type* getOrRegisterType(std::string_view typeSignature, Type* (*factory)());
 
         template <typename T>
         static Type* getTypeImpl();
@@ -51,8 +57,10 @@ namespace hyp
         template <typename T>
         static Type* createType();
 
-        using TypeIdMap = std::unordered_map<size_t, Type*>;
-        static TypeIdMap& getTypeIdMap();
+        static std::vector<Class*>& getMutableClasses();
+
+        using TypeSignatureMap = std::unordered_map<std::string_view, Type*>;
+        static TypeSignatureMap& getTypeSignatureMap();
 
         using TypeNameMap = std::unordered_map<HString, Type*>;
         static TypeNameMap& getTypeNameMap();

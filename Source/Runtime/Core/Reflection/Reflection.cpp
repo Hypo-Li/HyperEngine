@@ -1,5 +1,9 @@
 #include "Reflection.h"
 
+#include <mutex>
+#include <cstdio>
+#include <cstdlib>
+
 namespace hyp
 {
     Type* Reflection::getType(HString typeName)
@@ -19,16 +23,60 @@ namespace hyp
         return nullptr;
     }
 
-    Reflection::TypeIdMap& Reflection::getTypeIdMap()
+    const std::vector<Class*>& Reflection::getClasses()
     {
-        static TypeIdMap typeIdMap;
-        return typeIdMap;
+        return getMutableClasses();
+    }
+
+    std::vector<Class*>& Reflection::getMutableClasses()
+    {
+        static std::vector<Class*> classes;
+        return classes;
+    }
+
+    Reflection::TypeSignatureMap& Reflection::getTypeSignatureMap()
+    {
+        static TypeSignatureMap typeSignatureMap;
+        return typeSignatureMap;
     }
 
     Reflection::TypeNameMap& Reflection::getTypeNameMap()
     {
         static TypeNameMap typeNameMap;
         return typeNameMap;
+    }
+
+    Type* Reflection::getOrRegisterType(std::string_view typeSignature, Type* (*factory)())
+    {
+        // 使用递归锁: factory() 内部(例如 TStdVector)可能再次调用 Reflection::getType<Element>()
+        static std::recursive_mutex sTypeMutex;
+        std::lock_guard<std::recursive_mutex> lock(sTypeMutex);
+
+        TypeSignatureMap& typeSignatureMap = getTypeSignatureMap();
+        if (auto findResult = typeSignatureMap.find(typeSignature); findResult != typeSignatureMap.end())
+            return findResult->second;
+
+        Type* type = factory();
+        TypeNameMap& typeNameMap = getTypeNameMap();
+        if (auto existing = typeNameMap.find(type->getName()); existing != typeNameMap.end())
+        {
+            std::string_view previousSignature;
+            for (const auto& [signature, registeredType] : typeSignatureMap)
+                if (registeredType == existing->second)
+                    previousSignature = signature;
+            std::fprintf(stderr, "Reflection type name collision: %s\n", type->getName().toCString());
+            std::fwrite(previousSignature.data(), 1, previousSignature.size(), stderr);
+            std::fputc('\n', stderr);
+            std::fwrite(typeSignature.data(), 1, typeSignature.size(), stderr);
+            std::fputc('\n', stderr);
+            std::abort();
+        }
+        typeSignatureMap[typeSignature] = type;
+        if (type->getKind() == Type::Kind::Class)
+            getMutableClasses().push_back(static_cast<Class*>(type));
+        typeNameMap[type->getName()] = type;
+        assert(typeSignatureMap.size() == typeNameMap.size());
+        return type;
     }
 
     void collectPropertyTypes(std::unordered_set<Type*>& collectedTypes, std::span<Property* const> properties)
@@ -61,10 +109,10 @@ namespace hyp
 
         std::unordered_set<Type*> collectedTypes;
         std::unordered_set<Class*> collectedClasses;
-        TypeIdMap& typeIdMap = getTypeIdMap();
+        TypeSignatureMap& typeSignatureMap = getTypeSignatureMap();
 
         // collect class types
-        for (auto& [id, type] : typeIdMap)
+        for (auto& [signature, type] : typeSignatureMap)
         {
             assert(type->getKind() == Type::Kind::Class);
             Class* clazz = static_cast<Class*>(type);

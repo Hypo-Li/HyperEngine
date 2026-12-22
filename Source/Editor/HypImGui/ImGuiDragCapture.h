@@ -4,6 +4,10 @@ namespace hyp
 {
     class Window;
 
+    // 禁用时调用方需通过 SetCursorCaptured(window, false) 释放已有捕获。
+    void SetCursorCaptureEnabled(bool enabled);
+    bool IsCursorCaptureEnabled();
+
     // GLFW_CURSOR_DISABLED 下 glfwGetCursorPos() 上报的是不受屏幕边界限制的虚拟坐标, 会飘到
     // 当前 OS 光标实际所在范围之外——如果这段时间还照常喂给 io.MousePos, ImGui 会拿这个虚拟
     // 坐标去测其它窗口的控件 hover, 表现成"明明没有鼠标在那儿, 别的面板却在高亮"。

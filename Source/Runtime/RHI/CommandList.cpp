@@ -205,6 +205,15 @@ namespace hyp::rhi
 #endif
     }
 
+    void CommandList::drawMeshTasksIndirect(const Buffer* buffer, uint64_t offset, uint32_t drawCount, uint32_t stride)
+    {
+#ifdef HYP_RHI_COMMAND_RECORDING_IMMEDIATE
+        drawMeshTasksIndirectBackend(buffer, offset, drawCount, stride);
+#else
+        pushCommand<DrawMeshTasksIndirectCommand>(CommandType::Draw_Mesh_Tasks_Indirect, buffer, offset, drawCount, stride);
+#endif
+    }
+
     void CommandList::dispatch(uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)
     {
 #ifdef HYP_RHI_COMMAND_RECORDING_IMMEDIATE
@@ -298,6 +307,33 @@ namespace hyp::rhi
             regions,
             srcTexture, dstBuffer, static_cast<uint32_t>(regions.size())
         );
+#endif
+    }
+
+    void CommandList::resetQueries(const QueryPool* pool, uint32_t firstQuery, uint32_t queryCount)
+    {
+#ifdef HYP_RHI_COMMAND_RECORDING_IMMEDIATE
+        resetQueriesBackend(pool, firstQuery, queryCount);
+#else
+        pushCommand<ResetQueriesCommand>(CommandType::Reset_Queries, pool, firstQuery, queryCount);
+#endif
+    }
+
+    void CommandList::writeTimestamp(const QueryPool* pool, uint32_t queryIndex)
+    {
+#ifdef HYP_RHI_COMMAND_RECORDING_IMMEDIATE
+        writeTimestampBackend(pool, queryIndex);
+#else
+        pushCommand<WriteTimestampCommand>(CommandType::Write_Timestamp, pool, queryIndex);
+#endif
+    }
+
+    void CommandList::resolveQueries(const QueryPool* pool, uint32_t firstQuery, uint32_t queryCount, const Buffer* dstBuffer, uint64_t dstOffset)
+    {
+#ifdef HYP_RHI_COMMAND_RECORDING_IMMEDIATE
+        resolveQueriesBackend(pool, firstQuery, queryCount, dstBuffer, dstOffset);
+#else
+        pushCommand<ResolveQueriesCommand>(CommandType::Resolve_Queries, pool, firstQuery, queryCount, dstBuffer, dstOffset);
 #endif
     }
 

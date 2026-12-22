@@ -71,8 +71,8 @@ StructuredBuffer<uint> SceneConstants;
 [[vk::binding(11, 2)]]
 StructuredBuffer<uint> DirectLightingShadowTileGridBuffer;
 
-// 跟 hyp::SurfaceCacheAtlas::mDirectLightingAtlas 的 B10G11R11_UFLOAT_PACK32 对应, 见
-// CMake/CompilePassShader.cmake 里 "r11f_g11f_b10f" -> B10G11R11_UFLOAT_PACK32 的映射表
+// 跟 hyp::SurfaceCacheAtlas::mDirectLightingAtlas 的 RG11B10_UFLOAT 对应, 见
+// CMake/CompilePassShader.cmake 里 "r11f_g11f_b10f" -> RG11B10_UFLOAT 的映射表
 [[vk::binding(12, 2)]]
 [format("r11f_g11f_b10f")]
 RWTexture2D<float4> DirectLightingAtlas;
@@ -214,7 +214,7 @@ bool tracePointOrSpotShadow(WorldCoord fragWorldPos, float3 normalWS, float3 lig
 {
     GlobalDistanceFieldCascadeInfo cascades[kGlobalDistanceFieldCascadeCount];
     for (uint i = 0; i < uint(kGlobalDistanceFieldCascadeCount); ++i)
-        cascades[i] = globalDistanceFieldCascadeInfoAtIndex(referenceOrigin, i);
+        cascades[i] = globalDistanceFieldCascadeInfoAtIndex(GdfIndirection, i);
 
     GlobalDistanceFieldTraceInput input = setupGlobalDistanceFieldTraceInput(fragWorldPos, lightDirWS, 0.0, distanceToLight, 1.0, 1.0);
     input.voxelSizeRelativeBias = getCardBiasForShadowing(lightDirWS, normalWS, kGlobalSDFShadowRayBias);

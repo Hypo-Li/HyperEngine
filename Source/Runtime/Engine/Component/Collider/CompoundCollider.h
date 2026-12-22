@@ -1,10 +1,11 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Collider.h"
 #include "../../Physics/CompoundCollision.h"
 
 namespace hyp
 {
-    class CompoundCollider : public Collider
+    class HYP_API CompoundCollider : public Collider
     {
         REFLECT_CLASS(CompoundCollider)
     public:
@@ -35,8 +36,8 @@ namespace hyp
         }
 
     private:
-        TRef<CompoundCollision> mCompoundCollision;
+        CompoundCollision* mCompoundCollision = nullptr;
     };
 
-    template <> Type* Reflection::createType<CompoundCollider>();
+    template <> HYP_API Type* Reflection::createType<CompoundCollider>();
 }

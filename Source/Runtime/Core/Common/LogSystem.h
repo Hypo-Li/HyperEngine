@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <string_view>
 #include <format>
 #include <source_location>
@@ -35,7 +36,7 @@ namespace hyp
         std::chrono::system_clock::time_point time;
     };
 
-    class LogSystem
+    class HYP_API LogSystem
     {
     public:
         static LogSystem& get();

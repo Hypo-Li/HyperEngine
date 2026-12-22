@@ -16,7 +16,7 @@ namespace hyp::rhi
         std::array<const BindGroupLayout*, 4> bindGroupLayouts = { nullptr };
     };
 
-    class PipelineLayout : public Refable
+    class PipelineLayout : public RefCounted
     {
     public:
         PipelineLayout(const Device& device) :
@@ -81,7 +81,45 @@ namespace hyp::rhi
         Sint32x2,
         Sint32x3,
         Sint32x4,
+
+        Uint8x4,
+        Snorm8x4,
+        Unorm8x4,
+
+        Uint16x4,
+        Snorm16x4,
+        Unorm16x4,
     };
+
+    constexpr uint32_t getVertexFormatSize(VertexFormat format) noexcept
+    {
+        switch (format)
+        {
+        case VertexFormat::Float16: return 2;
+        case VertexFormat::Float16x2: return 4;
+        case VertexFormat::Float16x3: return 6;
+        case VertexFormat::Float16x4: return 8;
+        case VertexFormat::Float32:
+        case VertexFormat::Uint32:
+        case VertexFormat::Sint32: return 4;
+        case VertexFormat::Float32x2:
+        case VertexFormat::Uint32x2:
+        case VertexFormat::Sint32x2: return 8;
+        case VertexFormat::Float32x3:
+        case VertexFormat::Uint32x3:
+        case VertexFormat::Sint32x3: return 12;
+        case VertexFormat::Float32x4:
+        case VertexFormat::Uint32x4:
+        case VertexFormat::Sint32x4: return 16;
+        case VertexFormat::Uint8x4:
+        case VertexFormat::Snorm8x4:
+        case VertexFormat::Unorm8x4: return 4;
+        case VertexFormat::Uint16x4:
+        case VertexFormat::Snorm16x4:
+        case VertexFormat::Unorm16x4: return 8;
+        }
+        return 0;
+    }
 
     struct VertexInputAttribute
     {
@@ -243,7 +281,7 @@ namespace hyp::rhi
         const PipelineLayout* pipelineLayout;
     };
 
-    class Pipeline : public Refable
+    class Pipeline : public RefCounted
     {
     public:
         Pipeline(const Device& device, const PipelineLayout& layout, PipelineType type) :

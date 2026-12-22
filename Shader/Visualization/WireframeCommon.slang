@@ -10,11 +10,26 @@ struct VaryingsWireframe
     float4 color : COLOR0;
 };
 
+#if VISUALIZATION_PICK
+// 片元入口要把 flat 成员单独声明成参数, 原因见 Material/Opaque.slang 里同名位置的注释
+struct WireframeVertexOutput
+{
+    float4 svPosition : SV_Position;
+    nointerpolation uint pickId : TEXCOORD0;
+};
+#else
+typedef VaryingsWireframe WireframeVertexOutput;
+#endif
+
+// 顺视线把线框朝相机拉近, 避免和共面表面的深度比较随 SceneDepth 的 TAA 抖动逐帧翻转
+static const float kWireframeDepthBias = 1e-3;
+
 float4 computeWireframeClipPosition(float3 localPos, WorldMatrix transform)
 {
     float4x4 objectToView;
     calculateObjectToView(transform, uViewData.worldToViewRot, uViewData.cameraOrigin, objectToView);
     float4 positionVS = mul(float4(localPos, 1), objectToView);
+    positionVS.xyz *= 1.0 - kWireframeDepthBias;
     // 用不带 TAA 抖动的矩阵——Visualization 这个 pass 排在 TAA resolve 之后画, 没有后续步骤把
     // 抖动平均掉, 用带抖动的 viewToClip 会导致每帧跟着亚像素偏移抖动
     return mul(positionVS, uViewData.viewToClipUnjittered);

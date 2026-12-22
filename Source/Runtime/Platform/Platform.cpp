@@ -5,9 +5,12 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <Windows.h>
+#include <psapi.h>
 #elif defined(__linux__)
 #include <limits.h>
 #include <unistd.h>
+#include <cstdio>
+#include <cstring>
 #endif
 
 namespace hyp
@@ -48,5 +51,38 @@ namespace hyp
     {
         static std::filesystem::path dir = resolveExecutableDir();
         return dir;
+    }
+
+    ProcessMemoryInfo Platform::getProcessMemoryInfo()
+    {
+        ProcessMemoryInfo info;
+#ifdef _WIN32
+        PROCESS_MEMORY_COUNTERS_EX counters = {};
+        counters.cb = sizeof(counters);
+        if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)))
+        {
+            info.privateBytes = counters.PrivateUsage;
+            info.workingSetBytes = counters.WorkingSetSize;
+            info.peakWorkingSetBytes = counters.PeakWorkingSetSize;
+        }
+#elif defined(__linux__)
+        FILE* file = std::fopen("/proc/self/status", "r");
+        if (file)
+        {
+            char line[256];
+            while (std::fgets(line, sizeof(line), file))
+            {
+                unsigned long long kilobytes = 0;
+                if (std::sscanf(line, "VmData: %llu kB", &kilobytes) == 1)
+                    info.privateBytes = kilobytes * 1024;
+                else if (std::sscanf(line, "VmRSS: %llu kB", &kilobytes) == 1)
+                    info.workingSetBytes = kilobytes * 1024;
+                else if (std::sscanf(line, "VmHWM: %llu kB", &kilobytes) == 1)
+                    info.peakWorkingSetBytes = kilobytes * 1024;
+            }
+            std::fclose(file);
+        }
+#endif
+        return info;
     }
 }

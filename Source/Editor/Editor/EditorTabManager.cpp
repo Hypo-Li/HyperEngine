@@ -1,5 +1,5 @@
 #include "EditorTabManager.h"
-#include "MainEditorTab.h"
+#include "MainEditor/MainEditorTab.h"
 #include "AssetEditorTab.h"
 
 #include <algorithm>
@@ -7,27 +7,38 @@
 
 namespace hyp::ed
 {
-    EditorTabManager::EditorTabManager(Editor& editor, Engine& engine, EditorSelection& selection, UndoStack& undoStack, ThumbnailProvider& iconProvider) :
+    EditorTabManager::EditorTabManager(Editor& editor, Engine& engine, SceneSelection& selection, UndoStack& undoStack, ThumbnailProvider& iconProvider) :
         mMainTab(std::make_unique<MainEditorTab>(editor, engine, selection, undoStack, iconProvider, *this)),
         mActiveTab(mMainTab.get())
     {
+        mActiveTab->onActivated();
     }
 
     EditorTabManager::~EditorTabManager() = default;
 
+    void EditorTabManager::setActiveTab(EditorTab* tab)
+    {
+        if (mActiveTab == tab)
+            return;
+        if (mActiveTab)
+            mActiveTab->onDeactivated();
+        mActiveTab = tab;
+        if (mActiveTab)
+            mActiveTab->onActivated();
+    }
+
     void EditorTabManager::draw(float topReserved)
     {
-        mActiveTab->draw(topReserved);
-
         // 资产 tab 唯一的内容窗口不再有自己独立的关闭入口(见 EditorWindow::
         // setShowCloseButton()), 关闭只可能通过 requestCloseContents() 标记, 这里统一收尾。
         std::erase_if(mAssetTabs, [this](const std::unique_ptr<AssetEditorTab>& tab)
         {
             bool shouldClose = tab->isCloseRequested();
             if (shouldClose && mActiveTab == tab.get())
-                mActiveTab = mMainTab.get();
+                setActiveTab(mMainTab.get());
             return shouldClose;
         });
+        mActiveTab->draw(topReserved);
     }
 
     UndoStack* EditorTabManager::getFocusedUndoStack() noexcept
@@ -44,9 +55,13 @@ namespace hyp::ed
 
     void EditorTabManager::clear()
     {
+        if (mActiveTab)
+        {
+            mActiveTab->onDeactivated();
+            mActiveTab = nullptr;
+        }
         mAssetTabs.clear();
         mMainTab = nullptr;
-        mActiveTab = nullptr;
     }
 
     AssetEditorTab* EditorTabManager::findAssetTab(Guid guid)
@@ -66,7 +81,7 @@ namespace hyp::ed
     {
         // 跟 findAssetTab()/工厂新建 tab 时一样, 不直接改 mActiveTab——那样下一帧
         // EditorTabBar 按 ImGui 自己记的"当前选中项"重新同步一次就会被打回原状。
-        // 走 requestFocus()/consumeFocusRequest() 这套, 让 ImGui 的 tab bar 也知道要
+        // 走 requestFocus()/takeFocusRequest() 这套, 让 ImGui 的 tab bar 也知道要
         // 切过来, 见 EditorTabBar::drawTabItem()。
         mMainTab->requestFocus();
     }

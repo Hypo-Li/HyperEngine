@@ -33,7 +33,7 @@ DepthTexture2D SceneDepthImage;
 DepthTexture2D ShadowDepthImage;
 
 [[vk::binding(2, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(3, 2)]]
 ConstantBuffer<ShadowMaskParameters> Parameters;
@@ -234,7 +234,7 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
         return float4(1, 1, 1, 1);
     }
 
-    float3 normalWS = decodeGBufferNormal(GbufferAImage[uint2(svPosition.xy)].x);
+    float3 normalWS = decodeGBufferNormal(GbufferAImage[uint2(svPosition.xy)]);
     float NoL = saturate(dot(normalWS, -Parameters.lightDirectionWS));
 
     float visibility = sampleCascadeVisibility(uint(cascadeIndex), fragPosVS, NoL);

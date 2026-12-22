@@ -3,6 +3,8 @@
 #include "UndoStack.h"
 
 #include <Core/Common/Guid.h>
+#include <Core/Object/GarbageCollector.h>
+#include <Core/Object/Object.h>
 
 namespace hyp
 {
@@ -28,6 +30,7 @@ namespace hyp::ed
         bool isClosable() const noexcept override { return true; }
         UndoStack* getUndoStack() noexcept override { return &mUndoStack; }
         void requestCloseContents() override { mCloseRequested = true; }
+        void save() override;
 
         Guid getTargetGuid() const noexcept;
         bool isCloseRequested() const noexcept { return mCloseRequested; }
@@ -37,9 +40,14 @@ namespace hyp::ed
 
         // 派生类构造自己的内容窗口时把这个传进去, 让内容窗口跟这个 tab 共享同一份历史。
         UndoStack& sharedUndoStack() noexcept { return mUndoStack; }
+        const UndoStack& sharedUndoStack() const noexcept { return mUndoStack; }
+
+        static void dockPreviewWithRightPane(ImGuiID dockspaceId, const std::string& previewLabel, const std::string& rightLabel, float rightPaneRatio);
 
     private:
         Asset& mAsset;
+        Object* mRootObject = nullptr;
+        GCScopeRoot mRoot;
         UndoStack mUndoStack;
         bool mCloseRequested = false;
     };

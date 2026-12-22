@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <Core/Reflection/Reflection.h>
 #include <RHI/Sampler.h>
 
@@ -15,7 +16,7 @@ namespace hyp
         Global,
     };
 
-    template <> Type* Reflection::createType<Filter>();
+    template <> HYP_API Type* Reflection::createType<Filter>();
 
     enum class AddressMode
     {
@@ -24,7 +25,7 @@ namespace hyp
         Mirror,
     };
 
-    template <> Type* Reflection::createType<AddressMode>();
+    template <> HYP_API Type* Reflection::createType<AddressMode>();
 
     struct SampleState
     {
@@ -37,7 +38,7 @@ namespace hyp
         friend bool operator==(const SampleState&, const SampleState&) = default;
     };
 
-    template <> Type* Reflection::createType<SampleState>();
+    template <> HYP_API Type* Reflection::createType<SampleState>();
 
     // 引擎级默认采样设置(从 config.json 读一次, 不支持运行时热切, 改了要重启)——
     // Filter::Global 的纹理参数、以及新建的纹理资产, 最终都落到这份设置上

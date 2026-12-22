@@ -1,5 +1,6 @@
 #include "PhysicsScene.h"
 #include "PhysicsSystem.h"
+#include "PhysicsSystemImpl.h"
 
 #include <Jolt/Math/Real.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -10,11 +11,13 @@
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/PlaneShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Body/MotionProperties.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -24,6 +27,7 @@
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
+#include <Jolt/Physics/Constraints/PointConstraint.h>
 
 #include <algorithm>
 #include <cassert>
@@ -43,6 +47,19 @@ namespace hyp
             return std::abs(scale.x - 1.0f) < kUnitScaleEpsilon &&
                 std::abs(scale.y - 1.0f) < kUnitScaleEpsilon &&
                 std::abs(scale.z - 1.0f) < kUnitScaleEpsilon;
+        }
+
+        // Jolt 的胶囊和圆柱轴向是 Y, 引擎约定的轴向是 +Z
+        JPH::RefConst<JPH::Shape> alignAxisToZ(const JPH::Shape* shape)
+        {
+            JPH::RotatedTranslatedShapeSettings settings(JPH::Vec3::sZero(), JPH::Quat::sRotation(JPH::Vec3::sAxisX(), 0.5f * JPH::JPH_PI), shape);
+            return settings.Create().Get();
+        }
+
+        bool bakesScaleIntoParameters(const ShapeDesc& desc)
+        {
+            return std::holds_alternative<BoxShapeDesc>(desc) || std::holds_alternative<SphereShapeDesc>(desc) ||
+                std::holds_alternative<CapsuleShapeDesc>(desc) || std::holds_alternative<CylinderShapeDesc>(desc);
         }
 
         // ObjectLayer 的低位表示是否会动, 高位是用户层槽位。
@@ -202,7 +219,7 @@ namespace hyp
             PhysicsMaterial::CombineMode restitutionCombine = PhysicsMaterial::CombineMode::Average;
         };
 
-        ResolvedMaterial resolveMaterial(const TRef<PhysicsMaterial>& material)
+        ResolvedMaterial resolveMaterial(PhysicsMaterial* const& material)
         {
             if (!material)
                 return ResolvedMaterial();
@@ -362,12 +379,12 @@ namespace hyp
 
     JPH::RefConst<JPH::Shape> PhysicsScene::buildJoltShape(const ShapeDesc& desc, float3 scale, float density) const
     {
+        scale = constrainShapeScale(desc, scale);
         bool unitScale = isUnitScale(scale);
 
-        // Box 半extent直接乘上 scale 就是缩放后的形状, 不需要额外包一层——Sphere 这类形状的
-        // 参数(半径)表达不了非均匀缩放(会变成椭球), 只能在生成基础形状之后用 ScaledShape 包
-        // 一层。哪种形状用哪条路径由这里的 if constexpr 决定, buildJoltShape() 调用方不需要
-        // 关心。
+        // Box/Sphere/Capsule/Cylinder 的缩放直接乘进各自的参数, 不包 ScaledShape——Jolt 对这几种
+        // 形状的非均匀缩放有限制, 其余形状在生成基础形状之后用 ScaledShape 包一层。哪种形状用哪条
+        // 路径由这里的 if constexpr 决定, buildJoltShape() 调用方不需要关心。
         JPH::RefConst<JPH::Shape> shape = std::visit(
             [this, scale, unitScale, density](auto&& shapeDesc) -> JPH::RefConst<JPH::Shape>
             {
@@ -381,15 +398,15 @@ namespace hyp
                 }
                 else if constexpr (std::is_same_v<T, SphereShapeDesc>)
                 {
-                    JPH::SphereShapeSettings settings(shapeDesc.radius);
+                    JPH::SphereShapeSettings settings(shapeDesc.radius * scale.x);
                     settings.SetDensity(density);
                     return settings.Create().Get();
                 }
                 else if constexpr (std::is_same_v<T, CapsuleShapeDesc>)
                 {
-                    JPH::CapsuleShapeSettings settings(shapeDesc.halfHeight, shapeDesc.radius);
+                    JPH::CapsuleShapeSettings settings(shapeDesc.halfHeight * scale.z, shapeDesc.radius * scale.x);
                     settings.SetDensity(density);
-                    return settings.Create().Get();
+                    return alignAxisToZ(settings.Create().Get());
                 }
                 else if constexpr (std::is_same_v<T, ConvexHullShapeDesc>)
                 {
@@ -413,9 +430,9 @@ namespace hyp
                 }
                 else if constexpr (std::is_same_v<T, CylinderShapeDesc>)
                 {
-                    JPH::CylinderShapeSettings settings(shapeDesc.halfHeight, shapeDesc.radius);
+                    JPH::CylinderShapeSettings settings(shapeDesc.halfHeight * scale.z, shapeDesc.radius * scale.x);
                     settings.SetDensity(density);
-                    return settings.Create().Get();
+                    return alignAxisToZ(settings.Create().Get());
                 }
                 else if constexpr (std::is_same_v<T, PlaneShapeDesc>)
                 {
@@ -427,35 +444,28 @@ namespace hyp
                 else if constexpr (std::is_same_v<T, MeshShapeDesc>)
                 {
                     // buildFn 只在 getOrBuildMeshShape() 未命中缓存时才会执行。
-                    return mPhysicsSystem->getOrBuildMeshShape(shapeDesc.mesh->getGuid(), shapeDesc.lodLevel,
+                    return mPhysicsSystem->mImpl->getOrBuildMeshShape(shapeDesc.mesh->getGuid(), shapeDesc.lodLevel,
                         [mesh = shapeDesc.mesh, lodLevel = shapeDesc.lodLevel]() mutable -> JPH::RefConst<JPH::Shape>
                         {
                             JPH::RefConst<JPH::Shape> meshShape;
                             mesh->accessLODData(lodLevel,
-                                [&meshShape, &mesh, lodLevel](Mesh::LODDataView view)
+                                [&meshShape, &mesh, lodLevel](const Mesh::LODDataView& view)
                                 {
                                     std::span<const float3> positions = view.getPositions();
+                                    std::span<const uint32_t> indices = view.getIndices();
+                                    if (positions.empty() || indices.empty())
+                                        return;
+
                                     JPH::VertexList vertices;
                                     vertices.reserve(positions.size());
                                     for (float3 p : positions)
                                         vertices.emplace_back(p.x, p.y, p.z);
 
-                                    // Submesh 的索引是各自局部的, 拼全局三角形要加上 vertexOffset。
-                                    std::span<const uint32_t> indices = view.getIndices();
                                     JPH::IndexedTriangleList triangles;
-                                    uint32_t submeshCount = mesh->getSubmeshCount(lodLevel);
-                                    for (uint32_t s = 0; s < submeshCount; ++s)
+                                    for (const Mesh::Section& section : mesh->getLOD(lodLevel).sections)
                                     {
-                                        int32_t vertexOffset = mesh->getSubmeshVertexOffset(lodLevel, s);
-                                        uint32_t indexOffset = mesh->getSubmeshIndexOffset(lodLevel, s);
-                                        uint32_t indexCount = mesh->getSubmeshIndexCount(lodLevel, s);
-                                        for (uint32_t i = 0; i + 2 < indexCount; i += 3)
-                                        {
-                                            uint32_t i0 = indices[indexOffset + i] + vertexOffset;
-                                            uint32_t i1 = indices[indexOffset + i + 1] + vertexOffset;
-                                            uint32_t i2 = indices[indexOffset + i + 2] + vertexOffset;
-                                            triangles.emplace_back(i0, i1, i2);
-                                        }
+                                        for (uint32_t i = 0; i + 2 < section.indexCount; i += 3)
+                                            triangles.emplace_back(indices[section.firstIndex + i], indices[section.firstIndex + i + 1], indices[section.firstIndex + i + 2]);
                                     }
 
                                     // MeshShapeSettings 不是 ConvexShapeSettings 派生, 没有 SetDensity()。
@@ -503,7 +513,7 @@ namespace hyp
             desc
         );
 
-        if (!unitScale && !std::holds_alternative<BoxShapeDesc>(desc))
+        if (!unitScale && !bakesScaleIntoParameters(desc))
         {
             JPH::ScaledShapeSettings scaledSettings(shape, JPH::Vec3(scale.x, scale.y, scale.z));
             shape = scaledSettings.Create().Get();
@@ -516,16 +526,22 @@ namespace hyp
     {
         // LocalToBodyCOM 让 anchor/point 字段就是"相对各自 body 局部空间"——sFixedToWorld 的
         // 变换是恒等的, 所以 bodyB 是它时"相对 bodyB 局部空间"自动等价世界空间, 不需要分支处理。
+        // Jolt 的原点是质心而 desc 里的锚点以 body 原点为准, 折算时要减去质心偏移。
+        auto centerOfMassOf = [](const JPH::Body& body)
+        {
+            return &body == &JPH::Body::sFixedToWorld ? JPH::Vec3::sZero() : body.GetShape()->GetCenterOfMass();
+        };
+
         return std::visit(
-            [&bodyA, &bodyB](auto&& constraintDesc) -> JPH::Ref<JPH::Constraint>
+            [&bodyA, &bodyB, &centerOfMassOf](auto&& constraintDesc) -> JPH::Ref<JPH::Constraint>
             {
                 using T = std::decay_t<decltype(constraintDesc)>;
                 if constexpr (std::is_same_v<T, HingeConstraintDesc>)
                 {
                     JPH::HingeConstraintSettings settings;
                     settings.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
-                    settings.mPoint1 = JPH::RVec3(constraintDesc.anchor.x, constraintDesc.anchor.y, constraintDesc.anchor.z);
-                    settings.mPoint2 = JPH::RVec3(constraintDesc.connectedAnchor.x, constraintDesc.connectedAnchor.y, constraintDesc.connectedAnchor.z);
+                    settings.mPoint1 = JPH::RVec3(JPH::Vec3(constraintDesc.anchor.x, constraintDesc.anchor.y, constraintDesc.anchor.z) - centerOfMassOf(bodyA));
+                    settings.mPoint2 = JPH::RVec3(JPH::Vec3(constraintDesc.connectedAnchor.x, constraintDesc.connectedAnchor.y, constraintDesc.connectedAnchor.z) - centerOfMassOf(bodyB));
 
                     // axis 是同一个方向在两个 body 各自局部空间下的表示(HingeConstraintDesc
                     // 只存一份), mNormalAxis 只影响"转角从哪个姿态算作 0"这个参考系, 不影响
@@ -551,12 +567,20 @@ namespace hyp
                     settings.mAutoDetectPoint = true;
                     return settings.Create(bodyA, bodyB);
                 }
+                else if constexpr (std::is_same_v<T, PointConstraintDesc>)
+                {
+                    JPH::PointConstraintSettings settings;
+                    settings.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
+                    settings.mPoint1 = JPH::RVec3(JPH::Vec3(constraintDesc.point1.x, constraintDesc.point1.y, constraintDesc.point1.z) - centerOfMassOf(bodyA));
+                    settings.mPoint2 = JPH::RVec3(JPH::Vec3(constraintDesc.point2.x, constraintDesc.point2.y, constraintDesc.point2.z) - centerOfMassOf(bodyB));
+                    return settings.Create(bodyA, bodyB);
+                }
                 else if constexpr (std::is_same_v<T, SpringConstraintDesc>)
                 {
                     JPH::DistanceConstraintSettings settings;
                     settings.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
-                    JPH::Vec3 localPoint1(constraintDesc.point1.x, constraintDesc.point1.y, constraintDesc.point1.z);
-                    JPH::Vec3 localPoint2(constraintDesc.point2.x, constraintDesc.point2.y, constraintDesc.point2.z);
+                    JPH::Vec3 localPoint1 = JPH::Vec3(constraintDesc.point1.x, constraintDesc.point1.y, constraintDesc.point1.z) - centerOfMassOf(bodyA);
+                    JPH::Vec3 localPoint2 = JPH::Vec3(constraintDesc.point2.x, constraintDesc.point2.y, constraintDesc.point2.z) - centerOfMassOf(bodyB);
                     settings.mPoint1 = JPH::RVec3(localPoint1);
                     settings.mPoint2 = JPH::RVec3(localPoint2);
 
@@ -611,6 +635,8 @@ namespace hyp
             makeObjectLayer(bodySettings.layer, bodySettings.motionType != MotionType::Static)
         );
 
+        creationSettings.mLinearDamping = std::max(0.0f, bodySettings.linearDamping);
+        creationSettings.mAngularDamping = std::max(0.0f, bodySettings.angularDamping);
         creationSettings.mFriction = material.friction;
         creationSettings.mRestitution = material.restitution;
         creationSettings.mUserData = packCombineModes(material.frictionCombine, material.restitutionCombine);
@@ -694,6 +720,18 @@ namespace hyp
         bodyInterface.SetObjectLayer(bodyID, makeObjectLayer(getUserLayer(bodyInterface.GetObjectLayer(bodyID)), motionType != MotionType::Static));
     }
 
+    void PhysicsScene::setBodyDamping(PhysicsBodyHandle handle, float linearDamping, float angularDamping)
+    {
+        if (!mBodyPool.isValid(handle))
+            return;
+        JPH::BodyLockWrite lock(mJoltSystem->GetBodyLockInterface(), mBodyPool.get(handle));
+        if (!lock.Succeeded() || lock.GetBody().GetMotionType() != JPH::EMotionType::Dynamic)
+            return;
+        JPH::MotionProperties* properties = lock.GetBody().GetMotionProperties();
+        properties->SetLinearDamping(std::max(0.0f, linearDamping));
+        properties->SetAngularDamping(std::max(0.0f, angularDamping));
+    }
+
     PhysicsConstraintHandle PhysicsScene::createConstraint(const ConstraintSettings& settings)
     {
         assert(mBodyPool.isValid(settings.bodyA));
@@ -774,6 +812,18 @@ namespace hyp
         JPH::RVec3 p(position.x, position.y, position.z);
         JPH::Quat q(rotation.x, rotation.y, rotation.z, rotation.w);
         mJoltSystem->GetBodyInterface().SetPositionAndRotation(mBodyPool.get(handle), p, q, JPH::EActivation::Activate);
+    }
+
+    void PhysicsScene::moveKinematicBody(PhysicsBodyHandle handle, double3 position, Quaternion rotation, float deltaTime)
+    {
+        if (!mBodyPool.isValid(handle) || !(deltaTime > 0.0f))
+            return;
+        JPH::BodyInterface& bodyInterface = mJoltSystem->GetBodyInterface();
+        JPH::BodyID bodyID = mBodyPool.get(handle);
+        if (bodyInterface.GetMotionType(bodyID) != JPH::EMotionType::Kinematic)
+            return;
+        bodyInterface.MoveKinematic(bodyID, JPH::RVec3(position.x, position.y, position.z),
+            JPH::Quat(rotation.x, rotation.y, rotation.z, rotation.w), deltaTime);
     }
 
     bool PhysicsScene::tryGetDynamicBody(PhysicsBodyHandle handle, JPH::BodyID& outBodyID) const
@@ -1011,17 +1061,8 @@ namespace hyp
         return owners;
     }
 
-    void PhysicsScene::update(float deltaTime)
+    void PhysicsScene::integratePendingForces(float deltaTime)
     {
-        // Jolt 官方示例的标准做法: 固定步长(1/60s)推进, 用累加器吸收真实帧时间的抖动。
-        static constexpr float kFixedTimestep = 1.0f / 60.0f;
-
-        // 卡顿/断点等极端情况下真实 deltaTime 可能远超一步的量——不设上限的话下一帧要追的
-        // 步数只会越滚越多, 陷入"死亡螺旋"。这里牺牲精度换稳定: 超过上限的部分直接丢弃。
-        static constexpr int kMaxStepsPerFrame = 4;
-
-        mAccumulator += deltaTime;
-
         for (auto& [key, load] : mPendingLoads)
         {
             load.linearImpulse += load.force * deltaTime;
@@ -1029,29 +1070,21 @@ namespace hyp
             load.force = float3(0.0f);
             load.torque = float3(0.0f);
         }
+    }
 
-        int steps = 0;
-        while (mAccumulator >= kFixedTimestep && steps < kMaxStepsPerFrame)
+    void PhysicsScene::step(float deltaTime)
+    {
+        if (!mBroadPhaseOptimized)
         {
-            if (!mBroadPhaseOptimized)
-            {
-                mJoltSystem->OptimizeBroadPhase();
-                mBroadPhaseOptimized = true;
-            }
-
-            if (!mPendingLoads.empty())
-                applyPendingLoads();
-
-            mJoltSystem->Update(kFixedTimestep, 1, mTempAllocator, mJobSystem);
-            mAccumulator -= kFixedTimestep;
-            ++steps;
+            mJoltSystem->OptimizeBroadPhase();
+            mBroadPhaseOptimized = true;
         }
 
-        if (steps == kMaxStepsPerFrame)
-            mAccumulator = 0.0f;
+        integratePendingForces(deltaTime);
+        if (!mPendingLoads.empty())
+            applyPendingLoads();
 
-        if (steps > 0)
-            collectOverlapEvents();
+        mJoltSystem->Update(deltaTime, 1, mTempAllocator, mJobSystem);
     }
 
     std::vector<PhysicsOverlapEvent> PhysicsScene::takeOverlapEvents()

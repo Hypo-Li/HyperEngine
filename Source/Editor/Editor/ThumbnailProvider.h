@@ -1,12 +1,21 @@
 #pragma once
+#include "ThumbnailGenerator.h"
 #include <HypImGui/ImGuiTextureHandle.h>
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 #include <Core/Common/DerivedDataCache.h>
 #include <Core/Common/Guid.h>
-
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
+#include <mutex>
 #include <optional>
+#include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -23,13 +32,14 @@ namespace hyp::ed
     //   - Icon: 跟资产具体内容无关的通用占位符(文件夹、"拿不到缩略图时"的资产默认图),
     //     同类图全局共用一张, 构造时一次性加载。
     //   - Thumbnail: 按资产自己的实际内容生成的、每个资产各不相同的预览图(支持 Texture2D
-    //     及 TextureCube, 后者还原成等距柱状投影), 懒生成 + 磁盘缓存 + 每帧限额, 见
+    //     及 TextureCube, 后者还原成等距柱状投影), 后台生成 + 磁盘缓存 + 每帧限额, 见
     //     getThumbnail()。GPU 侧常驻表有数量上限, 超过时淘汰最久没被用到的, 见
     //     evictLeastRecentlyUsedThumbnails()。
     class ThumbnailProvider
     {
     public:
         ThumbnailProvider();
+        ~ThumbnailProvider();
 
         // 必须在 Context/RenderBackend(VMA 分配器)销毁之前、由持有者(Editor)显式调用——
         // 见类注释。之前这两张图标是 AssetBrowser 的普通成员, 随 mWindowManager.clear() 在
@@ -52,33 +62,69 @@ namespace hyp::ed
             return mAssetIconHandle.get();
         }
 
-        // AssetBrowser 每帧开始时调一次, 重置"这一帧还能现生成几个缩略图"的配额——避免一次性
-        // 打开一个几百张贴图都没生成过缩略图的文件夹时单帧卡顿, 见 getThumbnail() 的注释。
-        void resetThumbnailBudget() noexcept;
+        // Editor 每帧在 ImGui 绘制前调一次, 领取已完成任务并重置提交配额。
+        // 不能挂在某个窗口的绘制函数里: 窗口没显示时配额和 LRU 帧计数就都停了。
+        void update() noexcept;
 
-        // 非 Texture2D(及子类)资产、像素格式暂不支持(见 .cpp)、或本帧生成配额已经用完时返回 0。
-        // 返回非 0 时固定是 kMaxThumbnailEdge 见方像素, 非方形内容已经居中 pad 过。
+        // 不支持的资产、任务尚未完成、生成失败或本帧提交配额用完时返回 0。
+        // 返回非 0 时固定是 kThumbnailSize 见方像素, 非方形内容已经居中 pad 过。
         ImTextureID getThumbnail(Asset* asset);
+
+        using ThumbnailCallback = std::function<void(std::vector<uint8_t>, std::string)>;
+        void requestThumbnailPng(Guid assetGuid, ThumbnailCallback callback, std::function<bool()> cancelled);
 
     private:
         void loadIconTexture(const std::filesystem::path& pngPath, ImGuiTextureHandle& outHandle, TextureProxyHandle& outProxyHandle);
 
-        // 磁盘缓存 key = guid + physicalPath 的最后修改时间, blob = PNG 字节——资产被 save()
-        // 改写后 mtime 自然变化, 旧 key 查不到, 不需要额外的失效/版本号机制。
+        // key 包含资产及其已保存依赖的 GUID 和文件修改时间; blob 是 PNG 字节。
         uint128_t computeThumbnailKey(Guid guid, const std::filesystem::path& physicalPath) const;
-        std::optional<std::vector<uint8_t>> tryLoadThumbnailPixels(Guid guid, const std::filesystem::path& physicalPath) const;
-        void saveThumbnailPixels(Guid guid, const std::filesystem::path& physicalPath, std::span<const uint8_t> rgba8) const;
+        std::optional<std::vector<uint8_t>> tryLoadThumbnailPixels(uint128_t key) const;
+        void saveThumbnailPixels(uint128_t key, std::span<const uint8_t> rgba8) const;
 
-        // 只支持 8-bit UNORM 格式(R8/RG8/RGB8/RGBA8), 其余格式返回 false。
-        // 内部对 Asset/BulkData 做临时加载, 调用前不是常驻状态的话用完照原样还原。
-        // outRgba8 固定是 kMaxThumbnailEdge 见方, 由 padToSquareRGBA8() 居中填充得到。
-        bool generateTextureThumbnail(Asset& asset, std::vector<uint8_t>& outRgba8) const;
+        struct UploadMip
+        {
+            uint32_t level;
+            std::vector<uint8_t> data;
+        };
 
-        // 六个面先还原成等距柱状投影(equirectangular), 再由 padToSquareRGBA8() 补齐成正方形。
-        // 像素格式限制、临时加载规则跟 generateTextureThumbnail() 一致。
-        bool generateCubeThumbnail(Asset& asset, std::vector<uint8_t>& outRgba8) const;
+        struct ThumbnailRequest
+        {
+            Guid guid;
+            uint128_t key;
+            std::filesystem::path physicalPath;
+            IThumbnailGenerator* generator = nullptr;
+            std::unique_ptr<IThumbnailGenerator::Task> task;
+            std::atomic<bool> cancelled{false};
+            uint64_t lastRequestedFrame = 0; // main thread only
+        };
+        using Request = std::shared_ptr<ThumbnailRequest>;
 
-        void uploadThumbnail(Guid guid, std::span<const uint8_t> rgba8);
+        struct QueuedTask
+        {
+            Request request;
+            std::function<void()> run;
+        };
+
+        struct ThumbnailResult
+        {
+            Request request;
+            bool generated = false;
+            bool retry = false;
+            std::vector<UploadMip> mips;
+            std::vector<uint8_t> pixelsToSave;
+        };
+
+        void enqueueWorkerTask(Request request, std::function<void()> task);
+        void enqueueMainThreadTask(Request request, std::function<void()> task);
+        void finishRequest(Request request, std::vector<UploadMip> mips = {}, std::vector<uint8_t> pixelsToSave = {}, bool retry = false);
+        void prepareGeneration(Request request);
+        void updateGeneration();
+        void workerMain();
+        void collectCompletedThumbnails();
+        void updateThumbnailRequests();
+        static std::vector<UploadMip> buildThumbnailMips(std::vector<uint8_t> rgba8);
+
+        void uploadThumbnail(Guid guid, std::vector<UploadMip> mips);
 
         // uploadThumbnail() 直接建的 TextureProxy, 生命周期不归任何 Texture2D 管——按
         // Texture::~Texture() 同样的顺序手动销毁: 先把销毁命令排进渲染线程, 再当场把 handle
@@ -98,21 +144,49 @@ namespace hyp::ed
         TextureProxyHandle mAssetIconProxyHandle;
 
         DerivedDataCache mThumbnailDiskCache;
+        std::vector<std::unique_ptr<IThumbnailGenerator>> mGenerators;
 
         struct GpuThumbnail
         {
-            ImGuiTextureHandle handle;
+            std::shared_ptr<ImGuiTextureHandle> handle = std::make_shared<ImGuiTextureHandle>();
             TextureProxyHandle proxyHandle;
+            uint128_t key{};
             uint64_t lastUsedFrame = 0;
+            std::vector<uint8_t> pixels;
         };
         std::unordered_map<Guid, GpuThumbnail> mGpuThumbnails;
+        struct ImageRequest
+        {
+            Guid guid;
+            ThumbnailCallback callback;
+            std::function<bool()> cancelled;
+            std::chrono::steady_clock::time_point deadline;
+        };
+        std::vector<ImageRequest> mImageRequests;
         int mThumbnailBudgetThisFrame = 0;
         uint64_t mCurrentFrame = 0;
 
-        // 记录"这个 guid 在这个 mtime 下生成失败过"(比如格式暂不支持)——没有这张表的话,
+        // 记录"这个 guid 在这个 key 下生成失败过"(比如格式暂不支持)——没有这张表的话,
         // 每一帧只要预算够就会重新尝试一次完整生成(现查 Asset、解压 BulkData), 对一个
         // 永远不会成功的资产来说等于每帧都在做无用功。value 是失败当时的
-        // computeThumbnailKey(), 资产改动导致 mtime 变化时自然不再匹配, 会重新尝试一次。
+        // computeThumbnailKey(), 资产或依赖变化时自然不再匹配, 会重新尝试一次。
         std::unordered_map<Guid, uint128_t> mFailedGenerationKeys;
+        struct Retry
+        {
+            uint128_t key{};
+            uint64_t frame = 0;
+        };
+        std::unordered_map<Guid, Retry> mRetryFrames;
+        std::unordered_map<Guid, Request> mPendingRequests;
+        std::unique_ptr<IThumbnailGenerator::Task> mActiveTask;
+        Request mActiveRequest;
+        std::mutex mJobMutex;
+        std::condition_variable mJobCondition;
+        std::deque<QueuedTask> mWorkerTasks;
+        std::deque<QueuedTask> mMainThreadTasks;
+        std::deque<ThumbnailResult> mCompletedJobs;
+        std::thread mWorker;
+        bool mStopping = false;
+        bool mStopped = false;
     };
 }

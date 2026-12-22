@@ -1,5 +1,12 @@
 #pragma once
+#if defined(HYP_BUILD_RUNTIME)
 #include <volk.h>
+#else
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#include <vulkan/vulkan.h>
+#endif
 
 #ifdef __linux__
 // volk.h(通过 vulkan.h 的 VK_USE_PLATFORM_XLIB_KHR 路径)间接引入了 <X11/Xlib.h>,

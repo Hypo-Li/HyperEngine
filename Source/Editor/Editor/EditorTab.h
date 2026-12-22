@@ -1,8 +1,9 @@
 #pragma once
 #include "DockSpace.h"
 
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,9 +40,17 @@ namespace hyp::ed
 
         // hasUnsavedChanges() 为真时, 关闭确认框的"Apply"按钮调用——把还留在 UI 缓冲区里的
         // 改动写进活的 Asset 对象(不等于存盘), 默认什么都不做。
-        virtual void applyPendingChanges() {}
+        virtual bool applyPendingChanges() { return true; }
+
+        enum class PendingApplyAction { Save, Close };
+        virtual void onApplyBlocked(PendingApplyAction, std::function<void()> = {}) {}
+
+        virtual void save() {}
 
         virtual void collectPrepareTextures(std::vector<TextureProxyHandle>& out) {}
+
+        virtual void onActivated() {}
+        virtual void onDeactivated() {}
 
         const std::string& getTabId() const noexcept { return mTabId; }
 
@@ -49,7 +58,7 @@ namespace hyp::ed
 
         // EditorTabBar 用: 读一次并清掉标记, 决定这一帧要不要让 ImGui 把这个 tab 强制设为
         // 当前选中项。
-        bool consumeFocusRequest() noexcept
+        bool takeFocusRequest() noexcept
         {
             bool requested = mFocusRequested;
             mFocusRequested = false;

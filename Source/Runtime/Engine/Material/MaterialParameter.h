@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <optional>
 
 #include "../Font/Font.h"
@@ -9,8 +10,8 @@
 
 #include <Core/Math/Vector.h>
 #include <RenderBase/MaterialTypes.h>
-#include <RenderBase/MaterialProxy.h>
-#include <RenderBase/ProxyManager.h>
+#include <RenderBase/Proxy/MaterialProxy.h>
+#include <RenderBase/Proxy/ProxyManager.h>
 
 namespace hyp
 {
@@ -37,7 +38,7 @@ namespace hyp
 
     struct SampledTexture2D
     {
-        TRef<Texture2D> texture;
+        Texture2D* texture = nullptr;
         std::optional<SampleState> sampleStateOverride;
 
         // MaterialParameterValue::operator== needs every variant alternative to support ==
@@ -45,42 +46,42 @@ namespace hyp
         // MaterialParameterValues) — same rationale as SampleState::operator==.
         friend bool operator==(const SampledTexture2D&, const SampledTexture2D&) = default;
     };
-    template <> Type* Reflection::createType<SampledTexture2D>();
+    template <> HYP_API Type* Reflection::createType<SampledTexture2D>();
 
     struct SampledTexture2DArray
     {
-        TRef<Texture2DArray> texture;
+        Texture2DArray* texture = nullptr;
         std::optional<SampleState> sampleStateOverride;
 
         friend bool operator==(const SampledTexture2DArray&, const SampledTexture2DArray&) = default;
     };
-    template <> Type* Reflection::createType<SampledTexture2DArray>();
+    template <> HYP_API Type* Reflection::createType<SampledTexture2DArray>();
 
     struct SampledTexture3D
     {
-        TRef<Texture3D> texture;
+        Texture3D* texture = nullptr;
         std::optional<SampleState> sampleStateOverride;
 
         friend bool operator==(const SampledTexture3D&, const SampledTexture3D&) = default;
     };
-    template <> Type* Reflection::createType<SampledTexture3D>();
+    template <> HYP_API Type* Reflection::createType<SampledTexture3D>();
 
     struct SampledTextureCube
     {
-        TRef<TextureCube> texture;
+        TextureCube* texture = nullptr;
         std::optional<SampleState> sampleStateOverride;
 
         friend bool operator==(const SampledTextureCube&, const SampledTextureCube&) = default;
     };
-    template <> Type* Reflection::createType<SampledTextureCube>();
+    template <> HYP_API Type* Reflection::createType<SampledTextureCube>();
 
     struct SampledFont
     {
-        TRef<Font> font;
+        Font* font = nullptr;
 
         friend bool operator==(const SampledFont&, const SampledFont&) = default;
     };
-    template <> Type* Reflection::createType<SampledFont>();
+    template <> HYP_API Type* Reflection::createType<SampledFont>();
 
     template <typename T>
     struct is_sampled_texture : std::false_type {};
@@ -209,15 +210,15 @@ namespace hyp
         >;
         Value mValue;
     };
-    template <> Type* Reflection::createType<MaterialParameterValue>();
+    template <> HYP_API Type* Reflection::createType<MaterialParameterValue>();
 
     struct MaterialParameter
     {
         HString name;
         MaterialParameterValue value;
-        HString group; // 空 = 隐式的 "Common" 组, 纯编辑器展示用, 不影响 shader 生成
+        HString group; // 空 = 隐式的 "Global" 组, 纯编辑器展示用, 不影响 shader 生成
     };
-    template <> Type* Reflection::createType<MaterialParameter>();
+    template <> HYP_API Type* Reflection::createType<MaterialParameter>();
 
     // Font 参数在渲染代理和 shader 里展开成三个参数: 页数组纹理、Int 的 sdfType、Float 的 spreadUv
     struct FontParameterNames
@@ -227,7 +228,7 @@ namespace hyp
         HString spreadUv;
     };
 
-    FontParameterNames makeFontParameterNames(HString fontParameterName);
+    HYP_API FontParameterNames makeFontParameterNames(HString fontParameterName);
 
     std::pair<TextureProxyHandle, SamplerProxyHandle> makeTextureBinding(Texture& texture, const std::optional<SampleState>& sampleStateOverride);
 

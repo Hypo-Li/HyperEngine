@@ -1,7 +1,9 @@
 #pragma once
 #include "StaticMesh.h"
+#include "VirtualGeometryMetadata.h"
 
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace hyp
@@ -52,6 +54,14 @@ namespace hyp
         std::vector<MeshCard> cards;
     };
 
+    struct MeshletBuildParams
+    {
+        int32_t positionPrecision = std::numeric_limits<int32_t>::min();
+        int32_t normalPrecision = -1;
+        int32_t tangentPrecision = -1;
+        uint32_t targetResidencyKb = 32;
+    };
+
     // Mesh Card / MDF(Mesh Distance Field)烘焙能力的抽象接口——具体实现住在
     // Source/Editor/MeshUtility, 编辑期专属工具库(依赖 Embree), Engine 作为更底层的库不能
     // 反过来依赖它, 只能通过 ModuleServiceRegistry(见 Core/Common/ModuleServiceRegistry.h)
@@ -62,7 +72,7 @@ namespace hyp
     public:
         virtual ~IMeshUtility() = default;
 
-        // 固定用 mesh 的 LOD0 几何(全 LOD 共享的形状代理, 需要最高保真度), 实现内部按需建
+        // 固定用 mesh 的源 LOD0 几何(全 LOD 共享的形状代理, 需要最高保真度), 实现内部按需建
         // BVH。返回稠密体素网格, 不做稀疏化压缩——调用方(StaticMesh::ensureDistanceFieldData())
         // 负责传给 setDistanceFieldData() 压缩存储+量化编码, 这里只管算出原始距离场
         virtual MeshSDFBakeResult bakeDistanceField(StaticMesh* mesh, const MeshSDFBakeParams& params) = 0;
@@ -71,5 +81,7 @@ namespace hyp
         // 不共享(两者从不在同一调用时机被同时触发: Card 只在导入时烘一次, MDF 只在
         // 场景真正开启 Lumen 时才懒烘, 见 StaticMesh::bakeCardData()/ensureDistanceFieldData())
         virtual MeshCardBakeResult bakeCards(StaticMesh* mesh, const MeshCardBakeParams& params) = 0;
+
+        virtual bool buildMeshletData(StaticMesh* mesh, const MeshletBuildParams& params, vg::PagedGeometry& outGeometry) = 0;
     };
 }

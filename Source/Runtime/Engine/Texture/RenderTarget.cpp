@@ -1,7 +1,7 @@
 #include "RenderTarget.h"
 #include "../Context.h"
 
-#include <RenderBase/TextureProxy.h>
+#include <RenderBase/Proxy/TextureProxy.h>
 #include <RenderBase/RenderFrontend.h>
 
 #include <algorithm>
@@ -60,6 +60,15 @@ namespace hyp
         mDirty = true;
     }
 
+    void RenderTarget::setReadbackEnabled(bool enabled) noexcept
+    {
+        if (mReadbackEnabled != enabled)
+        {
+            mReadbackEnabled = enabled;
+            mDirty = true;
+        }
+    }
+
     void RenderTarget::apply()
     {
         if (mDirty)
@@ -80,6 +89,7 @@ namespace hyp
         renderFrontend.enqueueLambda(
             [proxyHandle,
             desc = getDescription(),
+            readbackEnabled = mReadbackEnabled,
             rhiFormat = getRHITextureFormat()](FrameContext& context) mutable
             {
                 rhi::TextureDesc textureDesc;
@@ -89,6 +99,8 @@ namespace hyp
                 textureDesc.mipCount = 1;
                 textureDesc.layerCount = 1;
                 textureDesc.usage = rhi::TextureUsage::Sampled | rhi::TextureUsage::Color_Attachment;
+                if (readbackEnabled)
+                    textureDesc.usage |= rhi::TextureUsage::Transfer_Src;
 
                 context.getProxyManager().createProxy(proxyHandle, textureDesc);
             }

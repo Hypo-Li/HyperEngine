@@ -73,11 +73,11 @@ namespace hyp
     template <> Type* Reflection::createType<Light>()
     {
         auto c = new TClass<Light, Component>("Light");
-        c->addProperty("Intensity", &Light::mIntensity);
-        c->addProperty("Color", &Light::mColor);
-        c->addProperty("Use Temperature", &Light::mUseTemperature);
-        c->addProperty("Temperature", &Light::mTemperature);
-        c->addProperty("Cast Shadows", &Light::mCastShadows);
+        c->addProperty("Intensity", &Light::mIntensity)->setCustomSetter(&Light::setIntensity)->addAttribute(attr::Range{ 0.0f, 1000000.0f, 0.05f });
+        c->addProperty("Color", &Light::mColor)->setCustomSetter(&Light::setColor)->addAttribute(attr::LinearColor{});
+        c->addProperty("Use Temperature", &Light::mUseTemperature)->setCustomSetter(&Light::setUseTemperature);
+        c->addProperty("Temperature", &Light::mTemperature)->setCustomSetter(&Light::setTemperature)->addAttribute(attr::EnableIf::member(&Light::mUseTemperature))->addAttribute(attr::Range{ 1000.0f, 15000.0f });
+        c->addProperty("Cast Shadows", &Light::mCastShadows)->setCustomSetter(&Light::setCastShadows);
         return c;
     }
 }

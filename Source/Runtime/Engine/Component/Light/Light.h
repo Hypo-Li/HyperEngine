@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../../Framework/Component.h"
 #include "../../Framework/Transform.h"
 
@@ -6,7 +7,7 @@
 
 namespace hyp
 {
-    class Light : public Component, public ITransformListener
+    class HYP_API Light : public Component, public ITransformListener
     {
         REFLECT_CLASS(Light)
     public:
@@ -68,5 +69,5 @@ namespace hyp
         bool mCastShadows = true;
     };
 
-    template <> Type* Reflection::createType<Light>();
+    template <> HYP_API Type* Reflection::createType<Light>();
 }

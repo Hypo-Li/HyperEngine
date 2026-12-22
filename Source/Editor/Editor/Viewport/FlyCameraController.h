@@ -1,6 +1,8 @@
 #pragma once
 #include "CameraController.h"
 
+#include <Core/Math/Vector.h>
+
 namespace hyp::ed
 {
     // 常见编辑器飞行相机: 按住左键或右键才会捕获光标(Window::captureCursor(), 隐藏 OS 光标
@@ -10,14 +12,12 @@ namespace hyp::ed
     class FlyCameraController : public ICameraController
     {
     public:
-        void tick(EditorCamera& camera, const ViewportInput& input, float deltaTime) override;
-
-        void setMoveSpeed(float speed) noexcept
+        void setMoveSpeed(float speed) noexcept override
         {
             mMoveSpeed = speed;
         }
 
-        float getMoveSpeed() const noexcept
+        float getMoveSpeed() const noexcept override
         {
             return mMoveSpeed;
         }
@@ -27,7 +27,13 @@ namespace hyp::ed
             mMouseSensitivity = sensitivity;
         }
 
+    protected:
+        void onTick(EditorCamera& camera, Scene& scene, const ViewportInput& input, float deltaTime) override;
+
     private:
+        void stepVelocity(const float3& acceleration, float deltaTime);
+
+        float3 mVelocity = float3(0.0f);
         bool mInitialized = false;
         bool mWasLookActive = false;
         bool mLookButtonCaptured[2] = { false, false };
@@ -36,7 +42,7 @@ namespace hyp::ed
         bool mJustActivatedLastFrame = false;
         float mYaw = 0.0f;
         float mPitch = 0.0f;
-        float mMoveSpeed = 10.0f;
+        float mMoveSpeed = 20.0f;
         float mMouseSensitivity = 0.15f;
     };
 }

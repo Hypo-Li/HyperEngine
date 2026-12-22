@@ -1,5 +1,6 @@
 #include "Joint.h"
 #include "../Collider/Collider.h"
+#include "../../Framework/Entity.h"
 #include "../../Framework/Scene.h"
 #include "../../Physics/PhysicsScene.h"
 
@@ -58,6 +59,17 @@ namespace hyp
         settings.bodyB = bodyB;
         settings.desc = getConstraintDesc();
         mConstraintHandle = physicsScene->createConstraint(settings);
+    }
+
+    float3 Joint::getAnchorScale() const
+    {
+        return getCollider()->getEntity()->getTransform().getWorldScale();
+    }
+
+    float3 Joint::getConnectedAnchorScale() const
+    {
+        const Collider* connectedCollider = getConnectedCollider();
+        return connectedCollider ? connectedCollider->getEntity()->getTransform().getWorldScale() : float3(1.0f);
     }
 
     template <> Type* Reflection::createType<Joint>()

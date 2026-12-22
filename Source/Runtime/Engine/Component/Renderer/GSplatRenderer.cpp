@@ -3,8 +3,8 @@
 #include "../../Context.h"
 
 #include <RenderBase/RenderFrontend.h>
-#include <Renderer/SceneProxy.h>
-#include <Renderer/GSplatRenderProxy.h>
+#include <Renderer/Proxy/SceneProxy.h>
+#include <Renderer/Proxy/Drawable/GSplatRenderProxy.h>
 
 namespace hyp
 {
@@ -116,6 +116,21 @@ namespace hyp
         };
     }
 
+    static std::vector<GPUSplatData> buildGPUSplatData(const GSplat* gsplat)
+    {
+        std::vector<GPUSplatData> gpuSplatData;
+        if (gsplat)
+        {
+            std::span<const SplatData> splatData = gsplat->getSplatData();
+            gpuSplatData.reserve(splatData.size());
+            for (const auto& splat : splatData)
+            {
+                gpuSplatData.emplace_back(splatDataToGPUSplatData(splat));
+            }
+        }
+        return gpuSplatData;
+    }
+
     void GSplatRenderer::onRegister()
     {
         Scene* scene = getScene();
@@ -124,30 +139,22 @@ namespace hyp
         auto& renderFrontend = Context::get().getRenderFrontend();
         mProxyHandle = renderFrontend.allocateProxyHandle<ProxyType::GSplat_Render>();
 
-        std::vector<GPUSplatData> gpuSplatData;
-        if (mGSplat)
-        {
-            std::span<const SplatData> splatData = mGSplat->getSplatData();
-            gpuSplatData.reserve(splatData.size());
-            for (const auto& splat : splatData)
-            {
-                gpuSplatData.emplace_back(splatDataToGPUSplatData(splat));
-            }
-        }
-
         auto& transform = getEntity()->getTransform();
         renderFrontend.enqueueLambda(
             [sceneProxyHandle,
             proxyHandle = mProxyHandle,
-            gpuSplatData = std::move(gpuSplatData),
+            gpuSplatData = buildGPUSplatData(mGSplat),
+            bounds = computeBounds(),
             worldMatrix = transform.getWorldMatrix(),
-            visible = getEntity()->isVisible()](FrameContext& context) mutable
+            visible = getEntity()->isEffectivelyVisible(),
+            owner = getGuid()](FrameContext& context) mutable
             {
                 auto& proxyManager = context.getProxyManager();
                 SceneProxy* sceneProxy = proxyManager.getProxy(sceneProxyHandle);
                 GSplatRenderProxy* proxy = proxyManager.createProxy(proxyHandle, *sceneProxy, GSplatRenderProxy::Desc{
-                    .visible = visible,
-                    .worldMatrix = worldMatrix
+                    .instance = { .visible = visible, .worldMatrix = worldMatrix },
+                    .bounds = bounds,
+                    .owner = owner
                 });
                 if (!gpuSplatData.empty())
                 {
@@ -196,14 +203,24 @@ namespace hyp
     {
         Context::get().getRenderFrontend().enqueueLambda(
             [proxyHandle = mProxyHandle,
+            bounds = computeBounds(),
             worldMatrix = transform.getWorldMatrix()]
             (FrameContext& context)
             {
                 auto& proxyManager = context.getProxyManager();
                 GSplatRenderProxy* proxy = proxyManager.getProxy(proxyHandle);
+                proxy->setBounds(bounds);
                 proxy->updateInstanceTransform(worldMatrix);
             }
         );
+    }
+
+    BoxSphereBoundsd GSplatRenderer::computeBounds()
+    {
+        if (!mGSplat)
+            return {};
+
+        return BoxSphereBoundsd(mGSplat->getBounds()).transformBy(getEntity()->getTransform().getWorldMatrix());
     }
 
     void GSplatRenderer::setGSplat(GSplat* gsplat)
@@ -211,49 +228,31 @@ namespace hyp
         if (mGSplat == gsplat)
             return;
 
+        mGSplat = gsplat;
         if (!mProxyHandle.isValid())
-        {
-            mGSplat = gsplat;
             return;
-        }
 
-        Scene* scene = getScene();
-        SceneProxyHandle sceneProxyHandle = scene->getOrCreateSceneProxy();
-
-        auto& renderFrontend = Context::get().getRenderFrontend();
-        mProxyHandle = renderFrontend.allocateProxyHandle<ProxyType::GSplat_Render>();
-
-        std::vector<GPUSplatData> gpuSplatData;
-        if (mGSplat)
-        {
-            std::span<const SplatData> splatData = mGSplat->getSplatData();
-            gpuSplatData.reserve(splatData.size());
-            for (const auto& splat : splatData)
-            {
-                gpuSplatData.emplace_back(splatDataToGPUSplatData(splat));
-            }
-        }
-
-        auto& transform = getEntity()->getTransform();
-        renderFrontend.enqueueLambda(
+        SceneProxyHandle sceneProxyHandle = getScene()->getOrCreateSceneProxy();
+        Context::get().getRenderFrontend().enqueueLambda(
             [sceneProxyHandle,
             proxyHandle = mProxyHandle,
-            gpuSplatData = std::move(gpuSplatData),
-            worldMatrix = transform.getWorldMatrix()](FrameContext& context) mutable
+            gpuSplatData = buildGPUSplatData(mGSplat),
+            bounds = computeBounds()](FrameContext& context) mutable
             {
                 auto& proxyManager = context.getProxyManager();
                 SceneProxy* sceneProxy = proxyManager.getProxy(sceneProxyHandle);
                 GSplatRenderProxy* proxy = proxyManager.getProxy(proxyHandle);
                 sceneProxy->setGSplatRenderProxySplatData(proxy, std::move(gpuSplatData));
-                proxy->updateInstanceTransform(worldMatrix);
+                proxy->setBounds(bounds);
             }
         );
     }
 
     template <> Type* Reflection::createType<GSplatRenderer>()
     {
-        auto c = new TClass<GSplatRenderer, Component>("GSplatRenderer");
+        auto c = new TClass<GSplatRenderer, Renderer>("GSplatRenderer");
         c->setDisplayName("GSplat Renderer");
+        c->addProperty("GSplat", &GSplatRenderer::mGSplat)->addAttribute(attr::AssetPicker{})->setCustomSetter(&GSplatRenderer::setGSplat);
         return c;
     }
 

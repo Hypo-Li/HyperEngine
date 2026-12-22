@@ -1,42 +1,45 @@
 #pragma once
-#include <unordered_map>
-#include <typeindex>
-#include <any>
+#include <Core/Common/Api.h>
+#include <Core/Common/Types.h>
+
+#include <cstddef>
+#include <memory>
+#include <string_view>
+#include <vector>
 
 namespace hyp
 {
     class PassStorage
     {
-        using PairTypeIndex = std::pair<std::type_index, std::type_index>;
+        struct Entry
+        {
+            virtual ~Entry() = default;
+        };
+
+        template <typename VALUE>
+        struct TypedEntry final : Entry
+        {
+            VALUE value{};
+        };
+
+        template <typename K, typename V>
+        struct SlotKey {};
+
+        HYP_API static size_t getOrAllocateSlot(std::string_view typeSignature) noexcept;
+
     public:
-        PassStorage() = default;
-
-        ~PassStorage() = default;
-
         template <typename KEY, typename VALUE>
         VALUE& getOrCreate()
         {
-            PairTypeIndex key = std::make_pair(std::type_index(typeid(KEY)), std::type_index(typeid(VALUE)));
-            auto it = mData.find(key);
-            if (it == mData.end())
-            {
-                it = mData.emplace(key, std::make_any<VALUE>()).first;
-            }
-            return std::any_cast<VALUE&>(it->second);
+            static const size_t slot = getOrAllocateSlot(canonicalTypeName<SlotKey<KEY, VALUE>>());
+            if (mData.size() <= slot)
+                mData.resize(slot + 1);
+            if (!mData[slot])
+                mData[slot] = std::make_unique<TypedEntry<VALUE>>();
+            return static_cast<TypedEntry<VALUE>&>(*mData[slot]).value;
         }
 
     private:
-        struct PairTypeIndexHash
-        {
-            std::size_t operator()(const std::pair<std::type_index, std::type_index>& p) const noexcept
-            {
-                std::size_t h1 = p.first.hash_code();
-                std::size_t h2 = p.second.hash_code();
-
-                return h1 ^ (h2 + 0x9e3779b9 + (h1 << 6) + (h1 >> 2));
-            }
-        };
-
-        std::unordered_map<PairTypeIndex, std::any, PairTypeIndexHash> mData;
+        std::vector<std::unique_ptr<Entry>> mData;
     };
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <Core/Object/Object.h>
 #include <Core/Common/HString.h>
 #include <Core/Math/Vector.h>
@@ -9,7 +10,7 @@ namespace hyp
     // 可播放动画数据的公共基类——AnimationClip 是第一个具体实现, 以后 BlendSpace/AnimMontage
     // 这类同样"给定时间就能确定性求出一份姿势"的数据资产也从这里派生。跟真正有状态、每个
     // 角色各自维护运行状态的动画蓝图/状态机不是一回事, 不共享这个基类。
-    class Animation : public Object
+    class HYP_API Animation : public Object
     {
         REFLECT_CLASS(Animation)
     public:
@@ -40,5 +41,5 @@ namespace hyp
         bool mLooping = false;
     };
 
-    template <> Type* Reflection::createType<Animation>();
+    template <> HYP_API Type* Reflection::createType<Animation>();
 }

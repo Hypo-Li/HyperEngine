@@ -11,50 +11,25 @@
 #include "Special/StdVector.h"
 #include "Special/HypHString.h"
 #include "Special/HypBulkData.h"
-#include "Special/HypSoftRef.h"
+#include "Special/HypObjSoftRef.h"
 
 #include "Property.inl"
 #include "Class.inl"
 
-#include <Core/Common/Refable.h>
 #include "Reflection.h"
 
 namespace hyp
 {
     template <typename T>
-    struct container_traits<TRef<T>> {
-        using type = T;
-    };
-
-    template <typename T>
     Type* Reflection::getType()
     {
-        using T_Traits = remove_cvrp_t<T>;
-        if constexpr (is_instance_of_v<T_Traits, TRef>)
-        {
-            return getTypeImpl<container_traits_t<T_Traits>>();
-        }
-        else
-        {
-            return getTypeImpl<T_Traits>();
-        }
+        return getTypeImpl<remove_cvrp_t<T>>();
     }
 
     template<typename T>
     Type* Reflection::getOrCreateType()
     {
-        TypeIdMap& typeIdMap = getTypeIdMap();
-        auto findResult = typeIdMap.find(typeid(T).hash_code());
-        if (findResult != typeIdMap.end())
-        {
-            return findResult->second;
-        }
-        Type* type = createType<T>();
-        typeIdMap[typeid(T).hash_code()] = type;
-        TypeNameMap& typeNameMap = getTypeNameMap();
-        typeNameMap[type->getName()] = type;
-        assert(typeIdMap.size() == typeNameMap.size());
-        return type;
+        return getOrRegisterType(canonicalTypeName<T>(), []() -> Type* { return createType<T>(); });
     }
 
     template <typename T>
@@ -67,36 +42,7 @@ namespace hyp
     template <typename T>
     inline Type* Reflection::createType()
     {
-        if constexpr (is_std_array_v<T>)
-            return new TStdArray<T>;
-        else if constexpr (is_instance_of_v<T, std::list>)
-            return new TStdList<T>;
-        else if constexpr (is_instance_of_v<T, std::map>)
-            return new TStdMap<T>;
-        else if constexpr (is_instance_of_v<T, std::optional>)
-            return new TStdOptional<T>;
-        else if constexpr (is_instance_of_v<T, std::pair>)
-            return new TStdPair<T>;
-        else if constexpr (is_instance_of_v<T, std::set>)
-            return new TStdSet<T>;
-        else if constexpr (std::is_same_v<T, std::string>)
-            return new StdString;
-        else if constexpr (is_instance_of_v<T, std::unordered_map>)
-            return new TStdUnorderedMap<T>;
-        else if constexpr (is_instance_of_v<T, std::unordered_set>)
-            return new TStdUnorderedSet<T>;
-        else if constexpr (is_instance_of_v<T, std::variant>)
-            return new TStdVariant<T>;
-        else if constexpr (is_instance_of_v<T, std::vector>)
-            return new TStdVector<T>;
-        else if constexpr (std::is_same_v<T, HString>)
-            return new HypHString;
-        else if constexpr (std::is_same_v<T, BulkData>)
-            return new HypBulkData;
-        else if constexpr (is_instance_of_v<T, TSoftRef>)
-            return new THypSoftRef<container_traits_t<T>>();
-        else
-            static_assert(!sizeof(T*), "T is an unreflectable type.");
+        return TSpecialReflector<T>::create();
     }
 
 #define GET_TYPE(kind) \

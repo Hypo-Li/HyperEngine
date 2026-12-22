@@ -1,10 +1,11 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../../Framework/Component.h"
 #include "../../Framework/Transform.h"
 #include "../../Texture/TextureCube.h"
 
 #include <Core/Common/BulkData.h>
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 namespace hyp
 {
@@ -16,13 +17,14 @@ namespace hyp
 
     struct SkyLightCaptureResult;
 
-    class SkyLight : public Component, public ITransformListener
+    class HYP_API SkyLight : public Component, public ITransformListener
     {
         REFLECT_CLASS(SkyLight)
     public:
         SkyLight();
 
         ~SkyLight();
+        void visitObjectReferences(ObjectReferenceVisitor& visitor) const override;
 
         void onRegister() override;
 
@@ -89,7 +91,7 @@ namespace hyp
         }
 
     private:
-        TRef<TextureCube> createSpecularPrefilter();
+        TextureCube* createSpecularPrefilter();
 
         // 检查的是当前的 mSpecularPrefilter, 不接受别的纹理——两处调用点(onRegister()、
         // requestCapture())传进来的从来都只会是 mSpecularPrefilter 本身, 不需要参数化
@@ -107,11 +109,11 @@ namespace hyp
 
         void requestCapture();
 
-        void applyCaptureResult(SkyLightCaptureResult&& result, TRef<TextureCube> captureTarget, uint32_t serial);
+        void applyCaptureResult(SkyLightCaptureResult&& result, TextureCube* captureTarget, uint32_t serial);
 
     private:
         SkyLightSource mLightSource = SkyLightSource::Captured_Sky;
-        TRef<TextureCube> mEnvironmentMap;
+        TextureCube* mEnvironmentMap = nullptr;
         std::array<float4, 7> mDiffuseSHCoeff{};
         BulkData mCachedPrefilterData;
         float mIntensity = 1.0f;
@@ -125,10 +127,10 @@ namespace hyp
         // mSpecularPrefilter 本身不序列化(它是运行时持有 GPU 纹理资源的对象, 不是可以直接
         // 序列化的资产)——真正持久化的是这份原始字节, onRegister()/postLoad 时据此重建
         // mSpecularPrefilter 的 mip 数据, 不需要重新 capture
-        TRef<TextureCube> mSpecularPrefilter;
+        TextureCube* mSpecularPrefilter = nullptr;
     };
 
-    template <> Type* Reflection::createType<SkyLightSource>();
+    template <> HYP_API Type* Reflection::createType<SkyLightSource>();
 
-    template <> Type* Reflection::createType<SkyLight>();
+    template <> HYP_API Type* Reflection::createType<SkyLight>();
 }

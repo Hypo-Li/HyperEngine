@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Property.h"
 #include <span>
 
@@ -6,7 +7,7 @@ namespace hyp
 {
     class Reflection;
 
-    class Structure : public Type
+    class HYP_API Structure : public Type
     {
         friend class Reflection;
     public:
@@ -33,12 +34,21 @@ namespace hyp
             return mVersion;
         }
 
+        virtual bool hasObjectReferences() const override;
+
+        std::span<Property* const> getReferenceProperties() const;
+
     protected:
         Structure(HString name, size_t size) :
             Type(name, size, Kind::Structure) {}
 
         std::vector<Property*> mProperties;
         uint32_t mVersion = 0;
+
+    private:
+        void buildReferenceCaches() const;
+        mutable bool mReferenceCacheBuilt = false;
+        mutable std::vector<Property*> mReferenceProperties;
     };
 
     template <typename T>

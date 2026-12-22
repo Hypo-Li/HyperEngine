@@ -1,6 +1,8 @@
 #pragma once
 
 #include <LanguageIntelligence/LspClient/LspClient.h>
+#include <LanguageIntelligence/ScopedSymbolIndex.h>
+#include <LanguageIntelligence/TreeSitterEdit.h>
 
 #include <chrono>
 #include <cstddef>
@@ -27,19 +29,6 @@ namespace hyp::lang
         Macro,
     };
     using TokenKind = SymbolKind;
-
-    struct SourceRange
-    {
-        std::uint32_t startByte = 0;
-        std::uint32_t endByte = 0;
-
-        bool contains(std::uint32_t byteOffset) const
-        {
-            return startByte <= byteOffset && byteOffset < endByte;
-        }
-
-        bool operator==(const SourceRange&) const = default;
-    };
 
     struct SemanticToken
     {
@@ -137,30 +126,6 @@ namespace hyp::lang
         std::chrono::microseconds tokenPositioning{};
         std::chrono::microseconds total{};
         std::chrono::microseconds requestToResult{};
-    };
-
-    // A tree-sitter byte offset + (row, byte-column) point, mirroring TSPoint. Kept free of
-    // tree-sitter types so this header doesn't need <tree_sitter/api.h>.
-    struct SourcePoint
-    {
-        std::uint32_t row = 0;
-        std::uint32_t column = 0;
-    };
-
-    // Describes a single text edit for incremental reparsing, mirroring tree-sitter's
-    // TSInputEdit. startByte/startPoint is the position where the edit begins (same in the
-    // pre-edit and post-edit text, since content before it is untouched); oldEndByte/oldEndPoint
-    // is where the replaced span ended in the PRE-edit text; newEndByte/newEndPoint is where the
-    // replacement ends in the POST-edit text. A pure insertion has oldEnd == start; a pure
-    // deletion has newEnd == start.
-    struct SourceEdit
-    {
-        std::uint32_t startByte = 0;
-        std::uint32_t oldEndByte = 0;
-        std::uint32_t newEndByte = 0;
-        SourcePoint startPoint;
-        SourcePoint oldEndPoint;
-        SourcePoint newEndPoint;
     };
 
     // Output of the tree-sitter scope/symbol pass only — no Slang involved, so this stays cheap

@@ -4,10 +4,33 @@
 
 namespace hyp::ed
 {
-    AssetEditorWindow::AssetEditorWindow(Asset& asset, UndoStack& undoStack, ImGuiWindowFlags flags) :
-        EditorWindow(std::string(asset.getName().toStringView()), asset.getRootGuid().toString(), flags),
+    namespace
+    {
+        std::string makeTitle(Asset& asset, const std::string& role, bool dirty)
+        {
+            if (!role.empty())
+                return role;
+
+            std::string title(asset.getName().toStringView());
+            if (dirty)
+                title += " *";
+            return title;
+        }
+
+        std::string makeId(Asset& asset, const std::string& role)
+        {
+            std::string id = asset.getRootGuid().toString();
+            if (!role.empty())
+                id += "." + role;
+            return id;
+        }
+    }
+
+    AssetEditorWindow::AssetEditorWindow(Asset& asset, UndoStack& undoStack, std::string role, ImGuiWindowFlags flags) :
+        EditorWindow(makeTitle(asset, role, false), makeId(asset, role), flags),
         mAsset(asset),
-        mUndoStack(undoStack)
+        mUndoStack(undoStack),
+        mRole(std::move(role))
     {
     }
 
@@ -17,7 +40,7 @@ namespace hyp::ed
         if (dirty != mLastKnownDirty)
         {
             mLastKnownDirty = dirty;
-            setTitle(std::string(mAsset.getName().toStringView()) + (dirty ? " *" : ""));
+            setTitle(makeTitle(mAsset, mRole, dirty));
         }
         EditorWindow::draw();
     }

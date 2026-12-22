@@ -1,4 +1,4 @@
-add_smart_library(RenderBase)
+add_smart_library(RenderBase OBJECT)
 
 # TextureClearer 使用 PassShaders 预编译出来的 ClearStorageTexture_*.generated.h,
 # add_dependencies 保证编译 RenderBase 之前这些头文件已经生成好

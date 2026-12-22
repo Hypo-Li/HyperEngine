@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "VolkInclude.h"
 
 #include "Features.h"
@@ -22,9 +23,11 @@ namespace hyp::vk
         PFN_vkGetSemaphoreCounterValueKHR getSemaphoreCounterValue = nullptr;
         PFN_vkWaitSemaphoresKHR waitSemaphores = nullptr;
         PFN_vkSignalSemaphoreKHR signalSemaphore = nullptr;
+        PFN_vkGetCalibratedTimestampsEXT getCalibratedTimestamps = nullptr;
+        PFN_vkCmdDrawMeshTasksIndirectEXT cmdDrawMeshTasksIndirect = nullptr;
     };
 
-    class Device : public rhi::Device
+    class HYP_API Device : public rhi::Device
     {
     public:
         Device(
@@ -39,21 +42,32 @@ namespace hyp::vk
 
         void waitIdle() const override;
 
-        TRef<rhi::BindGroupLayout> createBindGroupLayout(std::span<const rhi::BindGroupLayoutEntry> entries) const override;
+        rhi::DeviceMemoryStats getMemoryStats() const override;
 
-        TRef<rhi::BindGroup> createBindGroup(const rhi::BindGroupLayout& layout) const override;
+        TRefCountPtr<rhi::BindGroupLayout> createBindGroupLayout(std::span<const rhi::BindGroupLayoutEntry> entries) const override;
 
-        TRef<rhi::ShaderModule> createShaderModule(rhi::ShaderStage stage, std::vector<uint8_t>&& code, rhi::ShaderCodeFormat codeFormat) const override;
+        TRefCountPtr<rhi::BindGroup> createBindGroup(const rhi::BindGroupLayout& layout) const override;
 
-        TRef<rhi::PipelineLayout> createPipelineLayout(const rhi::PipelineLayoutDesc& desc) const override;
+        TRefCountPtr<rhi::ShaderModule> createShaderModule(rhi::ShaderStage stage, std::vector<uint8_t>&& code, rhi::ShaderCodeFormat codeFormat) const override;
 
-        TRef<rhi::Pipeline> createGraphicsPipeline(const rhi::GraphicsPipelineDesc& desc) const override;
+        TRefCountPtr<rhi::PipelineLayout> createPipelineLayout(const rhi::PipelineLayoutDesc& desc) const override;
 
-        TRef<rhi::Pipeline> createComputePipeline(const rhi::ComputePipelineDesc& desc) const override;
+        TRefCountPtr<rhi::Pipeline> createGraphicsPipeline(const rhi::GraphicsPipelineDesc& desc) const override;
 
-        TRef<rhi::Fence> createFence() const override;
+        TRefCountPtr<rhi::Pipeline> createComputePipeline(const rhi::ComputePipelineDesc& desc) const override;
 
-        TRef<rhi::CommandList> createCommandList(rhi::QueueType queueType) const override;
+        TRefCountPtr<rhi::Fence> createFence() const override;
+
+        TRefCountPtr<rhi::QueryPool> createQueryPool(const rhi::QueryPoolDesc& desc) const override;
+
+        rhi::TimestampInfo getTimestampInfo() const override
+        {
+            return mTimestampInfo;
+        }
+
+        bool calibrateTimestamps(uint64_t& outGpuTicks, double& outCpuSeconds) const override;
+
+        TRefCountPtr<rhi::CommandList> createCommandList(rhi::QueueType queueType) const override;
 
         void submit(
             rhi::CommandList* commandList,
@@ -68,6 +82,9 @@ namespace hyp::vk
         {
             return mInstance;
         }
+
+        PFN_vkVoidFunction getVulkanInstanceProcAddress(const char* name) const noexcept;
+        PFN_vkVoidFunction getVulkanDeviceProcAddress(const char* name) const noexcept;
 
         VkPhysicalDevice getPhysicalDevice() const noexcept
         {
@@ -142,11 +159,11 @@ namespace hyp::vk
         }
 
     protected:
-        TRef<rhi::Buffer> createBufferImpl(const rhi::BufferDesc& desc, rhi::MemoryType memoryType) const override;
+        TRefCountPtr<rhi::Buffer> createBufferImpl(const rhi::BufferDesc& desc, rhi::MemoryType memoryType) const override;
 
-        TRef<rhi::Texture> createTextureImpl(const rhi::TextureDesc& desc, rhi::MemoryType memoryType) const override;
+        TRefCountPtr<rhi::Texture> createTextureImpl(const rhi::TextureDesc& desc, rhi::MemoryType memoryType) const override;
 
-        TRef<rhi::Sampler> createSamplerImpl(const rhi::SamplerDesc& desc) const override;
+        TRefCountPtr<rhi::Sampler> createSamplerImpl(const rhi::SamplerDesc& desc) const override;
 
     private:
         VkInstance mInstance = VK_NULL_HANDLE;
@@ -162,6 +179,7 @@ namespace hyp::vk
         QueueInfo mTransferQueueInfo;
         VkCommandPool mTransferCommandPool = VK_NULL_HANDLE;
         VmaAllocator mAllocator = VK_NULL_HANDLE;
+        rhi::TimestampInfo mTimestampInfo;
 
         std::unique_ptr<DescriptorAllocator> mDescriptorAllocator;
         FeatureSupport mVkFeatures;

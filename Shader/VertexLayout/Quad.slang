@@ -1,5 +1,9 @@
 #pragma once
 
+#ifndef VERTEX_PROCEDURAL
+#define VERTEX_PROCEDURAL 1
+#endif
+
 #include <VertexLayout/VertexInput.slang>
 
 struct QuadElement
@@ -28,10 +32,6 @@ struct QuadInstanceData
     float reserved;
 };
 
-// draw-call 内实例号(SV_InstanceID)到 QuadInstanceData 下标的重映射表, 每个 draw pass 当帧重建当帧读
-[[vk::binding(1, 3)]]
-StructuredBuffer<uint> sIndices;
-
 [[vk::binding(2, 3)]]
 StructuredBuffer<QuadElement> sQuadElements;
 
@@ -50,7 +50,7 @@ float4 unpackRGBA8(uint packed)
 
 QuadInstanceData getQuadInstanceData(in VSInput vsi)
 {
-    return sQuadInstanceData[sIndices[vsi.instanceID]];
+    return sQuadInstanceData[sIndices[vsi.instanceID * 2u]];
 }
 
 uint getQuadIndex(in VSInput vsi)
@@ -80,6 +80,16 @@ QuadElement getQuadElement(in VSInput vsi, in QuadInstanceData quadInstance)
 uint getInstanceIndex(in VSInput vsi)
 {
     return getQuadInstanceData(vsi).instanceIndex;
+}
+
+uint getSubInstanceIndex(in VSInput vsi)
+{
+    return 0;
+}
+
+MaterialOutput makeMaterialOutput(in MaterialInput mi)
+{
+    return MaterialOutput();
 }
 
 float2 getQuadLocalPosition(in VSInput vsi, in QuadInstanceData quadInstance)
@@ -204,40 +214,35 @@ float3 getPrevPosition(in VSInput vsi)
         getQuadLocalPosition(vsi, quadInstance)).position;
 }
 
-float4 getColor(in VSInput vsi)
+extension VSInput
 {
-    QuadInstanceData quadInstance = getQuadInstanceData(vsi);
-    return unpackRGBA8(getQuadElement(vsi, quadInstance).color) * unpackRGBA8(quadInstance.tint);
-}
+    float4 loadColor(uint vertexIndex)
+    {
+        QuadInstanceData quadInstance = getQuadInstanceData(this);
+        return unpackRGBA8(getQuadElement(this, quadInstance).color) * unpackRGBA8(quadInstance.tint);
+    }
 
-// 图集 UV, 纹理坐标 v 向下, 所以角的 y 越大越靠近 uvMin.y
-float2 getTexCoord0(in VSInput vsi)
-{
-    QuadElement element = getQuadElement(vsi, getQuadInstanceData(vsi));
-    float2 corner = getQuadCorner(vsi);
-    float2 uvMin = unpackUnorm16x2(element.uvMin);
-    float2 uvMax = unpackUnorm16x2(element.uvMax);
-    return float2(lerp(uvMin.x, uvMax.x, corner.x), lerp(uvMax.y, uvMin.y, corner.y));
-}
+    float2 loadTexCoord(uint channel, uint vertexIndex)
+    {
+        QuadInstanceData quadInstance = getQuadInstanceData(this);
+        QuadElement element = getQuadElement(this, quadInstance);
+        float2 corner = getQuadCorner(this);
 
-// 四边形内 (0..1) 的局部坐标, y 向上
-float2 getTexCoord1(in VSInput vsi)
-{
-    return getQuadCorner(vsi);
-}
-
-// x 是页号, y 保留
-float2 getTexCoord2(in VSInput vsi)
-{
-    QuadElement element = getQuadElement(vsi, getQuadInstanceData(vsi));
-    return float2(element.pageAndFlags & 0xFFFFu, 0);
-}
-
-// 文字块内的归一化坐标 (0..1)
-float2 getTexCoord3(in VSInput vsi)
-{
-    QuadInstanceData quadInstance = getQuadInstanceData(vsi);
-    QuadElement element = getQuadElement(vsi, quadInstance);
-    float2 local = element.position + getQuadCorner(vsi) * element.size;
-    return local / max(quadInstance.blockSize, float2(1e-6));
-}
+        // 图集 UV, 纹理坐标 v 向下, 所以角的 y 越大越靠近 uvMin.y
+        if (channel == 0)
+        {
+            float2 uvMin = unpackUnorm16x2(element.uvMin);
+            float2 uvMax = unpackUnorm16x2(element.uvMax);
+            return float2(lerp(uvMin.x, uvMax.x, corner.x), lerp(uvMax.y, uvMin.y, corner.y));
+        }
+        // 四边形内 (0..1) 的局部坐标, y 向上
+        if (channel == 1)
+            return corner;
+        // x 是页号, y 保留
+        if (channel == 2)
+            return float2(element.pageAndFlags & 0xFFFFu, 0);
+        // 文字块内的归一化坐标 (0..1)
+        float2 local = element.position + corner * element.size;
+        return local / max(quadInstance.blockSize, float2(1e-6));
+    }
+};

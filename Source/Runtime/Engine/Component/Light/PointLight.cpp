@@ -3,8 +3,8 @@
 #include "../../Context.h"
 
 #include <RenderBase/RenderFrontend.h>
-#include <Renderer/SceneProxy.h>
-#include <Renderer/PointLightProxy.h>
+#include <Renderer/Proxy/SceneProxy.h>
+#include <Renderer/Proxy/Light/PointLightProxy.h>
 
 namespace hyp
 {
@@ -27,7 +27,7 @@ namespace hyp
             sourceRadius = mSourceRadius,
             intensity = calculateIntensity(),
             castShadows = isCastShadows(),
-            visible = getEntity()->isVisible()
+            visible = getEntity()->isEffectivelyVisible()
             ](FrameContext& context)
             {
                 auto& proxyManager = context.getProxyManager();
@@ -112,6 +112,38 @@ namespace hyp
                 auto& proxyManager = context.getProxyManager();
                 PointLightProxy* pointLightProxy = proxyManager.getProxy(proxyHandle);
                 pointLightProxy->setCastShadows(castShadows);
+            }
+        );
+    }
+
+    void PointLight::applyAttenuationRadius()
+    {
+        if (!mProxyHandle.isValid())
+            return;
+
+        Context::get().getRenderFrontend().enqueueLambda(
+            [proxyHandle = mProxyHandle,
+            attenuationRadius = mAttenuationRadius](FrameContext& context)
+            {
+                auto& proxyManager = context.getProxyManager();
+                PointLightProxy* lightProxy = proxyManager.getProxy(proxyHandle);
+                lightProxy->setAttenuationRadius(attenuationRadius);
+            }
+        );
+    }
+
+    void PointLight::applySourceRadius()
+    {
+        if (!mProxyHandle.isValid())
+            return;
+
+        Context::get().getRenderFrontend().enqueueLambda(
+            [proxyHandle = mProxyHandle,
+            sourceRadius = mSourceRadius](FrameContext& context)
+            {
+                auto& proxyManager = context.getProxyManager();
+                PointLightProxy* lightProxy = proxyManager.getProxy(proxyHandle);
+                lightProxy->setSourceRadius(sourceRadius);
             }
         );
     }

@@ -3,6 +3,7 @@
 #include "../Object/Object.h"
 
 #include <unordered_map>
+#include <utility>
 
 namespace hyp
 {
@@ -36,6 +37,20 @@ namespace hyp
     {
     }
 
+    void Class::destroyDefaultObject() noexcept
+    {
+        if (mDefaultObject)
+        {
+            Object* object = std::exchange(mDefaultObject, nullptr);
+            destroyObject(object);
+        }
+    }
+
+    Object* Class::filterRetired(Object* object) noexcept
+    {
+        return object && !enumHasAllFlags(object->getFlags(), ObjectFlags::Retired) ? object : nullptr;
+    }
+
     Object* Class::findByGuid(Guid guid) const
     {
         return mGuidRegistry ? mGuidRegistry->find(guid) : nullptr;
@@ -48,10 +63,34 @@ namespace hyp
         mGuidRegistry->add(guid, object);
     }
 
-    void Class::unregisterGuid(Guid guid)
+    void Class::unregisterGuid(Guid guid, const Object* expectedObject)
     {
-        if (mGuidRegistry)
+        if (mGuidRegistry && (!expectedObject || mGuidRegistry->find(guid) == expectedObject))
             mGuidRegistry->remove(guid);
+    }
+
+    void Class::buildReferenceCache() const
+    {
+        if (mReferenceCacheBuilt)
+            return;
+        // 属性类型解析可能抛出异常，重试时丢弃上次未完成的结果。
+        mReferenceProperties.clear();
+        for (const Class* current = this; current; current = current->mBaseClass)
+            for (Property* property : current->mProperties)
+            {
+                if (enumHasAnyFlags(property->getFlags(), PropertyFlags::Non_Owning))
+                    continue;
+                Type* declaredType = property->getDeclaredType();
+                if (declaredType->getKind() == Type::Kind::Class || declaredType->hasObjectReferences())
+                    mReferenceProperties.push_back(property);
+            }
+        mReferenceCacheBuilt = true;
+    }
+
+    std::span<Property* const> Class::getReferenceProperties() const
+    {
+        buildReferenceCache();
+        return mReferenceProperties;
     }
 
     Property* Class::getProperty(HString name) const
@@ -84,7 +123,7 @@ namespace hyp
         return clazz->isDerivedFrom(this);
     }
 
-    Class::Class(HString name, size_t size, Class* baseClass, TRef<Object> defaultObject)
+    Class::Class(HString name, size_t size, Class* baseClass, Object* defaultObject)
         : Type(name, size, Kind::Class), mBaseClass(baseClass), mDefaultObject(defaultObject), mDisplayName(name)
     {
     }

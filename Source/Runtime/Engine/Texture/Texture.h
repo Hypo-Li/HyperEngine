@@ -1,7 +1,8 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "SampleState.h"
 
-#include <RenderBase/ProxyHandle.h>
+#include <RenderBase/Proxy/ProxyHandle.h>
 
 #include <Core/Math/Vector.h>
 #include <Core/Object/Object.h>
@@ -36,7 +37,7 @@ namespace hyp
         RGBA32_SFLOAT,
     };
 
-    template <> Type* Reflection::createType<PixelFormat>();
+    template <> HYP_API Type* Reflection::createType<PixelFormat>();
 
     enum class CompressionPreset : uint8_t
     {
@@ -48,7 +49,7 @@ namespace hyp
         HDR,
     };
 
-    template <> Type* Reflection::createType<CompressionPreset>();
+    template <> HYP_API Type* Reflection::createType<CompressionPreset>();
 
     // CompressionPreset 描述"压缩的语义意图"(默认/高质量/法线贴图/灰度/HDR),
     // CompressionFormatFamily 描述"用哪一族具体的压缩纹理格式去实现这个意图"——
@@ -61,11 +62,11 @@ namespace hyp
         BC,
     };
 
-    template <> Type* Reflection::createType<CompressionFormatFamily>();
+    template <> HYP_API Type* Reflection::createType<CompressionFormatFamily>();
 
-    uint32_t getPixelSizeByFormat(PixelFormat format) noexcept;
+    HYP_API uint32_t getPixelSizeByFormat(PixelFormat format) noexcept;
 
-    bool pixelFormatHasAlpha(PixelFormat format) noexcept;
+    HYP_API bool pixelFormatHasAlpha(PixelFormat format) noexcept;
 
     class ITextureListener
     {
@@ -77,7 +78,7 @@ namespace hyp
         ~ITextureListener() = default;
     };
 
-    class Texture : public Object
+    class HYP_API Texture : public Object
     {
         REFLECT_CLASS(Texture)
     public:
@@ -123,6 +124,11 @@ namespace hyp
             return mFlipGreenChannel;
         }
 
+        const float4& getAlphaCoverageThresholds() const noexcept
+        {
+            return mAlphaCoverageThresholds;
+        }
+
         void setSRGB(bool isSRGB) noexcept;
 
         void setCompressionPreset(CompressionPreset compressionPreset) noexcept;
@@ -130,6 +136,8 @@ namespace hyp
         void setCompressionFormatFamily(CompressionFormatFamily compressionFormatFamily) noexcept;
 
         void setFlipGreenChannel(bool flipGreenChannel) noexcept;
+
+        void setAlphaCoverageThresholds(const float4& thresholds) noexcept;
 
         rhi::TextureFormat getRHITextureFormat() const noexcept;
 
@@ -162,9 +170,17 @@ namespace hyp
 
         void removeListener(ITextureListener* listener);
 
-        // 临时确保 mSourcePixels 常驻并返回解压后的原始像素字节, 调用前不是常驻状态的话用完
-        // 照原样还原(同 bakeMips() 的 wasLoaded 模式), 不会让原本没打开的纹理一直占着内存
-        std::vector<uint8_t> copySourcePixels();
+        // 压缩源数据；需要跨线程使用时，调用方须先复制并加载自己的副本。
+        const BulkData& getSourcePixels() const noexcept { return mSourcePixels; }
+
+        size_t getResidentBulkBytes() const noexcept
+        {
+            size_t bytes = mSourcePixels.isLoaded() ? mSourcePixels.getData().size() : 0;
+            for (const auto& mip : mMips)
+                if (mip.data.isLoaded())
+                    bytes += mip.data.getData().size();
+            return bytes;
+        }
 
         // 从 mSourcePixels 调 ITextureUtility 生成 mMips, 需要时会自行 load()/unload()。调用方:
         // 1. 编辑器创建新纹理资产、或者改了 Description 需要重新烘焙时(setSourcePixels()/
@@ -215,6 +231,8 @@ namespace hyp
         CompressionPreset mCompressionPreset = CompressionPreset::None;
         CompressionFormatFamily mCompressionFormatFamily = CompressionFormatFamily::BC;
         bool mFlipGreenChannel = false;
+        // 0 表示该通道不参与 mip 覆盖率补偿
+        float4 mAlphaCoverageThresholds = float4(0.0f);
         SampleState mSampleState;
 
         BulkData mSourcePixels;
@@ -230,9 +248,9 @@ namespace hyp
         std::vector<ITextureListener*> mListeners;
     };
 
-    template <> Type* Reflection::createType<Texture::Description>();
+    template <> HYP_API Type* Reflection::createType<Texture::Description>();
 
-    template <> Type* Reflection::createType<Texture::Mip>();
+    template <> HYP_API Type* Reflection::createType<Texture::Mip>();
 
-    template <> Type* Reflection::createType<Texture>();
+    template <> HYP_API Type* Reflection::createType<Texture>();
 }

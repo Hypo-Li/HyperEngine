@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-#include <Core/Common/Refable.h>
+#include <Core/Common/RefCounted.h>
 
 namespace hyp::rhi
 {
@@ -54,7 +54,7 @@ namespace hyp::rhi
     };
 
     class Device;
-    class Sampler : public Refable
+    class Sampler : public RefCounted
     {
         friend class Device;
     public:

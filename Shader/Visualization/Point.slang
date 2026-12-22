@@ -1,7 +1,7 @@
 #include <Common/Binding.slang>
 
 // 点标记: 跟 Icon 一样是屏幕空间恒定像素大小的 billboard(见 VisualizationIcon.slang 顶点偏移那套
-// 手法), 但没有图标贴图——fragment shader 里按距离原点丢弃圆外的像素, 画成一个圆点而不是方块
+// 手法), 但没有图标贴图, 直接填满整个方块
 struct VisualizationPointInstance
 {
     WorldCoord position;
@@ -24,15 +24,23 @@ VisualizationShapePushConstants kPushConstants;
 
 static const float2 kQuadCorners[4] = { float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1) };
 
-struct VaryingsPoint
+#if VISUALIZATION_PICK
+// 片元入口要把 flat 成员单独声明成参数, 原因见 Material/Opaque.slang 里同名位置的注释
+struct PointVertexOutput
 {
     float4 svPosition : SV_Position;
-    float2 localUV : TEXCOORD0;
+    nointerpolation uint pickId : TEXCOORD0;
+};
+#else
+struct PointVertexOutput
+{
+    float4 svPosition : SV_Position;
     float4 color : COLOR0;
 };
+#endif
 
 [shader("vertex")]
-VaryingsPoint VertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
+PointVertexOutput VertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 {
     VisualizationPointInstance instance = gInstances[kPushConstants.offset + instanceId];
 
@@ -44,20 +52,29 @@ VaryingsPoint VertexMain(uint vertexId : SV_VertexID, uint instanceId : SV_Insta
     float2 corner = kQuadCorners[vertexId];
     float2 ndcOffset = corner * instance.size / uViewData.resolution.xy * 2.0;
 
-    VaryingsPoint output;
+    PointVertexOutput output;
     output.svPosition = centerClip + float4(ndcOffset * centerClip.w, 0, 0);
     // ignoreDepth: 见 Icon.slang 里同名字段的注释, 排序发生在 CPU 侧 build()
     if (instance.ignoreDepth != 0)
         output.svPosition.z = output.svPosition.w;
-    output.localUV = corner;
+#if VISUALIZATION_PICK
+    output.pickId = instance.pickId;
+#else
     output.color = instance.color;
+#endif
     return output;
 }
 
+#if VISUALIZATION_PICK
 [shader("fragment")]
-float4 FragmentMain(VaryingsPoint input) : SV_Target
+uint FragmentMain(nointerpolation uint pickId : TEXCOORD0) : SV_Target
 {
-    if (dot(input.localUV, input.localUV) > 1.0)
-        discard;
+    return pickId;
+}
+#else
+[shader("fragment")]
+float4 FragmentMain(PointVertexOutput input) : SV_Target
+{
     return input.color;
 }
+#endif

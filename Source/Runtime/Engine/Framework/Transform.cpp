@@ -13,7 +13,7 @@ namespace hyp
         mWorldDirty = true;
         mWorldMatrixDirty = true;
         markChildrenWorldDirty();
-        mVersion++;
+        mChangeVersion++;
     }
 
     void Transform::setLocalRotation(Quaternion localRotation) noexcept
@@ -21,7 +21,7 @@ namespace hyp
         mLocalRotation = localRotation;
         mWorldDirty = true;
         mWorldMatrixDirty = true;
-        mVersion++;
+        mChangeVersion++;
         markChildrenWorldDirty();
     }
 
@@ -35,7 +35,7 @@ namespace hyp
         mLocalScale = localScale;
         mWorldDirty = true;
         mWorldMatrixDirty = true;
-        mVersion++;
+        mChangeVersion++;
         markChildrenWorldDirty();
     }
 
@@ -46,7 +46,7 @@ namespace hyp
         mLocalScale = localScale;
         mWorldDirty = true;
         mWorldMatrixDirty = true;
-        mVersion++;
+        mChangeVersion++;
         markChildrenWorldDirty();
     }
 
@@ -66,7 +66,7 @@ namespace hyp
             mLocalPosition = mWorldPosition;
         }
         mWorldMatrixDirty = true;
-        mVersion++;
+        mChangeVersion++;
         markChildrenWorldDirty();
     }
 
@@ -86,7 +86,7 @@ namespace hyp
             mLocalRotation = mWorldRotation;
         }
         mWorldMatrixDirty = true;
-        mVersion++;
+        mChangeVersion++;
         markChildrenWorldDirty();
     }
 
@@ -111,7 +111,7 @@ namespace hyp
             mLocalScale = mWorldScale;
         }
         mWorldMatrixDirty = true;
-        mVersion++;
+        mChangeVersion++;
         markChildrenWorldDirty();
     }
 
@@ -139,7 +139,7 @@ namespace hyp
         }
 
         mWorldMatrixDirty = true;
-        mVersion++;
+        mChangeVersion++;
         markChildrenWorldDirty();
     }
 
@@ -269,7 +269,7 @@ namespace hyp
         mSocketName = socketName;
         mWorldDirty = true;
         mWorldMatrixDirty = true;
-        mVersion++;
+        mChangeVersion++;
         markChildrenWorldDirty();
     }
 
@@ -344,7 +344,7 @@ namespace hyp
         {
             child->mWorldDirty = true;
             child->mWorldMatrixDirty = true;
-            child->mVersion++;
+            child->mChangeVersion++;
             child->markChildrenWorldDirty();
         }
     }
@@ -419,7 +419,7 @@ namespace hyp
         {
             mWorldDirty = true;
             mWorldMatrixDirty = true;
-            mVersion++;
+            mChangeVersion++;
             markChildrenWorldDirty();
         }
         else if (reparentMode == ReparentMode::Reset_Local)
@@ -438,7 +438,7 @@ namespace hyp
         // Parent 链重新算出来。
         mWorldDirty = true;
         mWorldMatrixDirty = true;
-        mVersion++;
+        mChangeVersion++;
     }
 
     void Transform::finalizeCopy()
@@ -461,7 +461,7 @@ namespace hyp
         // 不会真正从已经读回来的 Local Transform 和 Parent 链重新算出来。
         mWorldDirty = true;
         mWorldMatrixDirty = true;
-        mVersion++;
+        mChangeVersion++;
     }
 
     void Transform::finalizeLoad()
@@ -536,8 +536,8 @@ namespace hyp
         c->addProperty("Local Position", &Transform::mLocalPosition);
         c->addProperty("Local Rotation", &Transform::mLocalRotation);
         c->addProperty("Local Scale", &Transform::mLocalScale);
-        c->addProperty("Parent", &Transform::mParent);
-        c->addProperty("Children", &Transform::mChildren, CopyPolicy::Ignore);
+        c->addProperty("Parent", &Transform::mParent, CopyPolicy::Shallow, PropertyFlags::Non_Owning);
+        c->addProperty("Children", &Transform::mChildren, CopyPolicy::Ignore, PropertyFlags::Non_Owning);
         c->addProperty("Socket Name", &Transform::mSocketName);
         return c;
     }

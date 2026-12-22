@@ -1,4 +1,4 @@
-add_smart_library(WebGPU)
+add_smart_library(WebGPU OBJECT)
 
 find_package(Dawn CONFIG REQUIRED)
 

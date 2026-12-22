@@ -1,11 +1,15 @@
 #include "Scene.h"
 #include "../Context.h"
 #include "../Component/Collider/Collider.h"
+#include "../Component/Script/ScriptExecutor.h"
+#include "../Input/InputSystem.h"
 #include "../Physics/PhysicsSystem.h"
+#include "../Physics/PhysicsScene.h"
+#include <Core/Object/GarbageCollector.h>
 
 #include <RenderBase/RenderFrontend.h>
-#include <Renderer/SceneProxy.h>
-#include <Renderer/CameraProxy.h>
+#include <Renderer/Proxy/SceneProxy.h>
+#include <Renderer/Proxy/CameraProxy.h>
 #include <Renderer/SceneRenderer.h>
 
 #include <algorithm>
@@ -25,34 +29,58 @@ namespace hyp
             auto bPtr = reinterpret_cast<std::uintptr_t>(b->getClass());
             return aPtr < bPtr;
         }
+
     }
 
     REGISTER_CLASS(Scene)
 
     Scene::Scene()
+        : mScriptSystem(this)
     {
     }
 
-    Scene::~Scene()
+    Scene::~Scene() = default;
+
+    void Scene::visitObjectReferences(ObjectReferenceVisitor& visitor) const
     {
+        Object::visitObjectReferences(visitor);
+        for (Entity* entity : mPendingDestroyEntities)
+            if (entity) visitor.visit(entity);
+        for (Component* component : mPendingRegisterComponents)
+            if (component) visitor.visit(component);
+        for (Component* component : mPendingUnregisterComponents)
+            if (component) visitor.visit(component);
+        for (Component* component : mRetiringComponents)
+            if (component) visitor.visit(component);
+    }
+
+    void Scene::preDestroy()
+    {
+        if (mPlayState != PlayState::Stopped)
+            setPlayState(PlayState::Stopped);
+        releaseInputMapping();
+
         // onEndPlay()/onUnregister() 里新入队的实体和组件, 单次 processPending() 处理不完
         do
         {
-            for (TRef<Entity>& entity : mEntities)
+            for (Entity*& entity : mEntities)
                 mPendingDestroyEntities.push_back(std::move(entity));
             mEntities.clear();
             mEntityByGuid.clear();
-            mExistingNames.clear();
+            mEntityByName.clear();
             processPending();
         }
         while (!mEntities.empty() || !mPendingDestroyEntities.empty()
-            || !mPendingUnregisterComponents.empty() || !mPendingRegisterComponents.empty());
+            || !mPendingUnregisterComponents.empty() || !mPendingRegisterComponents.empty() || !mRetiringComponents.empty());
 
         assert(mPendingUnregisterComponents.empty());
         assert(mPendingRegisterComponents.empty());
 
         if (mPhysicsScene)
+        {
             Context::get().getPhysicsSystem().destroyScene(mPhysicsScene);
+            mPhysicsScene = nullptr;
+        }
 
         if (mProxyHandle.isValid())
         {
@@ -60,35 +88,35 @@ namespace hyp
             Context::get().getRenderFrontend().freeProxyHandle(mProxyHandle);
             mProxyHandle.reset();
         }
+        retire();
+        Object::preDestroy();
     }
 
     void Scene::finalizeLoad()
     {
         // mEntities 本身是反射属性, 反序列化 Scene 这个对象的时候已经被直接填好了(跟
         // Entity::mComponents 被自己的反序列化直接填好是同一个道理), 这里不需要、也不能再
-        // emplace_back 一遍——只需要补上反射没有覆盖到的部分: mExistingNames/mEntityByGuid
+        // emplace_back 一遍——只需要补上反射没有覆盖到的部分: mEntityByName/mEntityByGuid
         // 都不是反射属性, 要重新建一遍(顺手用 makeUniqueName() 兜底一下文件本身如果真的存了
         // 重复名字的情况, 不假设存盘时一定是干净的)。每个 Entity 自己的 Component 注册留给
         // Entity::finalizeLoad() 处理, 不在这里重复做。
-        for (const TRef<Entity>& entity : mEntities)
+        for (Entity* const& entity : mEntities)
         {
-            // entity 是 const TRef<Entity>&, operator->() 会走 const 重载、拿到 const
-            // Entity*, 改不了 mName——用 get() 拿裸指针绕开这层(TRef::get() 始终返回非 const
-            // 的 T*, 跟 TRef 自身的 const 性无关)
-            Entity* rawEntity = entity.get();
-            rawEntity->mName = makeUniqueName(rawEntity->mName);
+            Entity* rawEntity = entity;
+            rawEntity->mName = makeUniqueName(rawEntity->mName, rawEntity);
             mEntityByGuid.emplace(rawEntity->getGuid(), rawEntity);
         }
 
-        sanitizeFolders();
+        normalizeFolders();
     }
 
     Entity* Scene::createEntity(HString name)
     {
-        TRef<Entity> newEntity = createObject<Entity>(this);
+        Entity* newEntity = createObject<Entity>(this);
         setEntityName(newEntity, name);
         mEntities.emplace_back(newEntity);
-        mEntityByGuid.emplace(newEntity->getGuid(), newEntity.get());
+        mEntityByGuid.emplace(newEntity->getGuid(), newEntity);
+        markChanged();
         return newEntity;
     }
 
@@ -97,20 +125,27 @@ namespace hyp
         // 不走 setEntityName(): 那个接口是"改名, 新名字跟当前相同就什么都不做"的语义, 对
         // "把复制出来的、名字字符串跟原对象一字不差的 Entity 接进来"这种场景不适用(原对象自己
         // 也在这个 Scene 里的话, 会误判"没有变化"直接跳过, 撞名冲突永远不会被消解)。
-        // makeUniqueName() 本身就会把最终选定的名字插进 mExistingNames, 直接用它的结果赋值
+        // makeUniqueName() 本身就会把最终选定的名字插进 mEntityByName, 直接用它的结果赋值
         // 就够了。
-        entity->mName = makeUniqueName(entity->mName);
+        entity->mName = makeUniqueName(entity->mName, entity);
         mEntities.emplace_back(entity);
         mEntityByGuid.emplace(entity->getGuid(), entity);
+        markChanged();
 
-        for (const TRef<Component>& component : entity->getAllComponents())
-            registerComponent(component.get());
+        for (Component* const& component : entity->getAllComponents())
+            registerComponent(component);
     }
 
     Entity* Scene::findEntity(Guid guid) const noexcept
     {
         auto it = mEntityByGuid.find(guid);
         return it != mEntityByGuid.end() ? it->second : nullptr;
+    }
+
+    Entity* Scene::findEntity(HString name) const noexcept
+    {
+        auto it = mEntityByName.find(name);
+        return it != mEntityByName.end() ? it->second : nullptr;
     }
 
     size_t Scene::getRootEntityIndex(const Entity* entity) const noexcept
@@ -127,11 +162,11 @@ namespace hyp
         }
 
         size_t rootIndex = 0;
-        for (const TRef<Entity>& candidate : mEntities)
+        for (Entity* const& candidate : mEntities)
         {
-            if (candidate.get() == entity)
+            if (candidate == entity)
                 return rootIndex;
-            if (!candidate->getParent() && !mFolderOfEntity.contains(candidate.get()))
+            if (!candidate->getParent() && !mFolderOfEntity.contains(candidate))
                 ++rootIndex;
         }
         return kInvalidIndex;
@@ -144,7 +179,7 @@ namespace hyp
 
         if (auto filed = mFolderOfEntity.find(entity); filed != mFolderOfEntity.end())
         {
-            Folder* folder = findFolderMutable(filed->second);
+            Folder* folder = const_cast<Folder*>(findFolder(filed->second));
             assert(folder);
             folder->entities.erase(std::find(folder->entities.begin(), folder->entities.end(), entity));
             folder->entities.insert(folder->entities.begin() + std::min(index, folder->entities.size()), entity);
@@ -155,14 +190,14 @@ namespace hyp
         if (from == mEntities.end())
             return false;
 
-        TRef<Entity> keepAlive = *from;
+        Entity* keepAlive = *from;
         mEntities.erase(from);
 
         auto to = mEntities.end();
         size_t seenRoots = 0;
         for (auto it = mEntities.begin(); it != mEntities.end(); ++it)
         {
-            if ((*it)->getParent() || mFolderOfEntity.contains(it->get()))
+            if ((*it)->getParent() || mFolderOfEntity.contains(*it))
                 continue;
             if (seenRoots == index)
             {
@@ -178,16 +213,6 @@ namespace hyp
     const Scene::Folder* Scene::findFolder(HString name) const noexcept
     {
         for (const Folder& folder : mFolders)
-        {
-            if (folder.name == name)
-                return &folder;
-        }
-        return nullptr;
-    }
-
-    Scene::Folder* Scene::findFolderMutable(HString name) noexcept
-    {
-        for (Folder& folder : mFolders)
         {
             if (folder.name == name)
                 return &folder;
@@ -245,7 +270,7 @@ namespace hyp
         if (parentName.empty())
             return mRootFolders;
 
-        Folder* parent = findFolderMutable(parentName);
+        Folder* parent = const_cast<Folder*>(findFolder(parentName));
         assert(parent);
         return parent->childFolders;
     }
@@ -280,7 +305,7 @@ namespace hyp
 
     HString Scene::renameFolder(HString oldName, HString newName)
     {
-        Folder* folder = findFolderMutable(oldName);
+        Folder* folder = const_cast<Folder*>(findFolder(oldName));
         if (!folder || newName.empty())
             return HString();
         if (newName == oldName)
@@ -329,7 +354,7 @@ namespace hyp
 
     bool Scene::removeFolder(HString name)
     {
-        Folder* folder = findFolderMutable(name);
+        Folder* folder = const_cast<Folder*>(findFolder(name));
         if (!folder)
             return false;
 
@@ -343,7 +368,7 @@ namespace hyp
         siblings.erase(entry);
         siblings.insert(siblings.begin() + position, childFolders.begin(), childFolders.end());
 
-        Folder* parent = parentName.empty() ? nullptr : findFolderMutable(parentName);
+        Folder* parent = parentName.empty() ? nullptr : const_cast<Folder*>(findFolder(parentName));
         for (Entity* member : members)
         {
             if (parent)
@@ -364,12 +389,20 @@ namespace hyp
     bool Scene::moveEntityToFolder(Entity* entity, HString folderName)
     {
         if (folderName.empty())
-            return removeEntityFromFolder(entity);
+        {
+            if (!entity || !mFolderOfEntity.contains(entity))
+                return false;
+
+            unfileEntity(entity);
+            if (!entity->getParent())
+                moveRootEntity(entity, kInvalidIndex);
+            return true;
+        }
 
         if (!entity || findEntity(entity->getGuid()) != entity || entity->getParent())
             return false;
 
-        Folder* folder = findFolderMutable(folderName);
+        Folder* folder = const_cast<Folder*>(findFolder(folderName));
         if (!folder)
             return false;
 
@@ -378,7 +411,7 @@ namespace hyp
             if (filed->second == folderName)
                 return true;
 
-            Folder* previous = findFolderMutable(filed->second);
+            Folder* previous = const_cast<Folder*>(findFolder(filed->second));
             assert(previous);
             previous->entities.erase(std::find(previous->entities.begin(), previous->entities.end(), entity));
         }
@@ -394,21 +427,10 @@ namespace hyp
         if (filed == mFolderOfEntity.end())
             return;
 
-        Folder* folder = findFolderMutable(filed->second);
+        Folder* folder = const_cast<Folder*>(findFolder(filed->second));
         assert(folder);
         folder->entities.erase(std::find(folder->entities.begin(), folder->entities.end(), entity));
         mFolderOfEntity.erase(filed);
-    }
-
-    bool Scene::removeEntityFromFolder(Entity* entity)
-    {
-        if (!entity || !mFolderOfEntity.contains(entity))
-            return false;
-
-        unfileEntity(entity);
-        if (!entity->getParent())
-            moveRootEntity(entity, kInvalidIndex);
-        return true;
     }
 
     void Scene::onEntityReparented(Entity* entity)
@@ -417,7 +439,7 @@ namespace hyp
             unfileEntity(entity);
     }
 
-    void Scene::sanitizeFolders()
+    void Scene::normalizeFolders()
     {
         // 丢弃空名字; 重名的后续项改成唯一名字(它们变成没人引用的孤儿, 下面会挂回根)
         std::vector<Folder> loaded = std::move(mFolders);
@@ -436,7 +458,7 @@ namespace hyp
         {
             for (size_t i = 0; i < list.size();)
             {
-                Folder* child = findFolderMutable(list[i]);
+                Folder* child = const_cast<Folder*>(findFolder(list[i]));
                 if (!child || !visited.insert(list[i]).second)
                 {
                     list.erase(list.begin() + i);
@@ -454,7 +476,7 @@ namespace hyp
             if (!visited.insert(folder.name).second)
                 continue;
             mRootFolders.push_back(folder.name);
-            visitList(findFolderMutable(folder.name)->childFolders);
+            visitList(const_cast<Folder*>(findFolder(folder.name))->childFolders);
         }
 
         mFolderOfEntity.clear();
@@ -492,9 +514,8 @@ namespace hyp
             return;
         }
 
-        mExistingNames.erase(entity->mName);
-        entity->mName = makeUniqueName(name);
-        mExistingNames.emplace(entity->mName);
+        releaseName(entity);
+        entity->mName = makeUniqueName(name, entity);
     }
 
     bool Scene::destroyEntity(Entity* entity, bool destroyChildren)
@@ -532,8 +553,9 @@ namespace hyp
         mPendingDestroyEntities.push_back(std::move(*it));
         mEntities.erase(it);
         mEntityByGuid.erase(entity->getGuid());
-        mExistingNames.erase(entity->getName());
+        releaseName(entity);
         unfileEntity(entity);
+        markChanged();
         return true;
     }
 
@@ -542,6 +564,17 @@ namespace hyp
         for (auto component : mComponentTickGroups[static_cast<size_t>(group)])
         {
             component->onTick(deltaTime);
+        }
+    }
+
+    void Scene::fixedTickComponents(float fixedDeltaTime)
+    {
+        for (auto& tickGroup : mComponentTickGroups)
+        {
+            for (auto component : tickGroup)
+            {
+                component->onFixedTick(fixedDeltaTime);
+            }
         }
     }
 
@@ -554,18 +587,79 @@ namespace hyp
         }
     }
 
+    namespace
+    {
+        bool eraseOrNullPending(std::vector<Component*>& queue, Component* component)
+        {
+            auto it = std::find(queue.begin(), queue.end(), component);
+            assert(it != queue.end());
+            if (it == queue.end())
+                return false;
+
+            *it = nullptr;
+            return true;
+        }
+    }
+
     void Scene::unregisterComponent(Component* component)
     {
         if (component->getState() == Component::State::Registered)
         {
+            mRetiringComponents.emplace_back(component);
             mPendingUnregisterComponents.emplace_back(component);
             component->setState(Component::State::Pending_Unregister);
         }
         else if (component->getState() == Component::State::Pending_Register)
         {
-            auto it = std::find(mPendingRegisterComponents.begin(), mPendingRegisterComponents.end(), component);
-            assert(it != mPendingRegisterComponents.end());
-            mPendingRegisterComponents.erase(it);
+            if (eraseOrNullPending(mPendingRegisterComponents, component))
+            {
+                mRetiringComponents.emplace_back(component);
+                component->setState(Component::State::Initial);
+            }
+        }
+    }
+
+    void Scene::executeComponentUnregister(Component* component, bool callEndPlay)
+    {
+        if (callEndPlay && mPlayState != PlayState::Stopped)
+            component->onEndPlay();
+        component->doUnregister();
+        component->getEntity()->markChanged();
+        mComponentByGuid.erase(component->getGuid());
+        auto& components = mComponentTickGroups[static_cast<size_t>(component->getTickGroup())];
+        auto it = std::find(components.begin(), components.end(), component);
+        assert(it != components.end());
+        if (it != components.end())
+            components.erase(it);
+    }
+
+    void Scene::unregisterComponentImmediate(Component* component)
+    {
+        if (!component)
+            return;
+
+        Component* keepAlive = component;
+        std::erase_if(mRetiringComponents, [component](Component* const& pending) { return pending == component; });
+
+        switch (component->getState())
+        {
+        case Component::State::Pending_Register:
+            if (eraseOrNullPending(mPendingRegisterComponents, component))
+                component->setState(Component::State::Initial);
+            break;
+
+        case Component::State::Registered:
+            executeComponentUnregister(component, true);
+            break;
+
+        case Component::State::Pending_Unregister:
+            if (eraseOrNullPending(mPendingUnregisterComponents, component))
+                executeComponentUnregister(component, true);
+            break;
+
+        case Component::State::Initial:
+        case Component::State::Unregistered:
+            break;
         }
     }
 
@@ -587,17 +681,51 @@ namespace hyp
 
         if (isPlaying() || mStepRequested)
         {
-            tickComponentGroup(TickGroup::Pre_Physics, deltaTime);
-            tickComponentGroup(TickGroup::Physics, deltaTime);
+            mScriptSystem.beginTick();
 
-            // 固定步长的推进逻辑(accumulator)在 PhysicsScene::update() 内部, 这里只管喂真实
-            // deltaTime——这一步不是 Component::onTick(), 是插在 Physics/Post_Physics 两个
-            // tick group 之间的引擎内部步骤, 让 Post_Physics 组的组件(比如 Dynamic Collider
-            // 读回位姿)能看到这一帧的最新模拟结果。
+            tickComponentGroup(TickGroup::Pre_Physics, deltaTime);
+            mScriptSystem.tick(TickGroup::Pre_Physics, deltaTime);
+            tickComponentGroup(TickGroup::Physics, deltaTime);
+            mScriptSystem.tick(TickGroup::Physics, deltaTime);
+
+            // Jolt 官方示例的标准做法: 固定步长(1/60s)推进, 用累加器吸收真实帧时间的抖动。
+            static constexpr float kFixedTimestep = 1.0f / 60.0f;
+
+            // 卡顿/断点等极端情况下真实 deltaTime 可能远超一步的量——不设上限的话下一帧要追的
+            // 步数只会越滚越多, 陷入"死亡螺旋"。这里牺牲精度换稳定: 超过上限的部分直接丢弃。
+            static constexpr int kMaxStepsPerFrame = 4;
+
+            mFixedAccumulator += deltaTime;
+
             if (mPhysicsScene)
-                mPhysicsScene->update(deltaTime);
+                mPhysicsScene->integratePendingForces(deltaTime);
+
+            // 固定子步循环不是 Component::onTick(), 是插在 Physics/Post_Physics 两个 tick group
+            // 之间的引擎内部步骤, 让 Post_Physics 组的组件(比如 Dynamic Collider 读回位姿)能
+            // 看到这一帧的最新模拟结果。
+            int steps = 0;
+            while (mFixedAccumulator >= kFixedTimestep && steps < kMaxStepsPerFrame)
+            {
+                fixedTickComponents(kFixedTimestep);
+                mScriptSystem.fixedTick(kFixedTimestep);
+
+                if (mPhysicsScene)
+                    mPhysicsScene->step(kFixedTimestep);
+
+                mFixedAccumulator -= kFixedTimestep;
+                ++steps;
+            }
+
+            if (steps == kMaxStepsPerFrame)
+                mFixedAccumulator = 0.0f;
+
+            if (steps > 0 && mPhysicsScene)
+                mPhysicsScene->collectOverlapEvents();
 
             tickComponentGroup(TickGroup::Post_Physics, deltaTime);
+            mScriptSystem.tick(TickGroup::Post_Physics, deltaTime);
+
+            mScriptSystem.endTick();
 
             if (mPhysicsScene)
                 dispatchOverlapEvents(mPhysicsScene->takeOverlapEvents());
@@ -639,7 +767,7 @@ namespace hyp
                     }
                 }
 
-                auto sceneViewGroups = sceneProxy->gatherSceneViewGroups(rendererContext.getViewDataManager(), context.getFrameIndex());
+                auto sceneViewGroups = sceneProxy->gatherSceneViewGroups(rendererContext.getViewDataManager());
                 sceneRenderer.render(*sceneProxy, sceneViewGroups, context.getRenderGraph());
             }
         );
@@ -647,7 +775,7 @@ namespace hyp
 
     void Scene::registerTransformListener(Transform* transform, ITransformListener* listener)
     {
-        mTransformDependencies.emplace_back(transform, transform->getVersion(), listener);
+        mTransformDependencies.emplace_back(transform, transform->getChangeVersion(), listener);
     }
 
     void Scene::unregisterTransformListener(Transform* transform, ITransformListener* listener)
@@ -676,26 +804,35 @@ namespace hyp
 
     void Scene::setPlayState(PlayState state)
     {
-        bool wasActive = mPlayState != PlayState::Stoped;
-        bool willBeActive = state != PlayState::Stoped;
+        bool wasActive = mPlayState != PlayState::Stopped;
+        bool willBeActive = state != PlayState::Stopped;
 
         // PhysicsScene 只在会话期间存在, Stop 时整份丢弃, 场上所有 body 一起清掉, 不需要逐个 destroyBody()。
         if (!wasActive && willBeActive)
         {
             mPlayState = state;
             mPhysicsScene = Context::get().getPhysicsSystem().createScene();
+            applyInputMapping();
 
             for (size_t i = 0; i < kTickGroupCount; i++)
-                for (TRef<Component>& component : mComponentTickGroups[i])
+                for (Component*& component : mComponentTickGroups[i])
                     component->onBeginPlay();
+
+            mFixedAccumulator = 0.0f;
+
+            mScriptSystem.onBeginPlay();
         }
         else
         {
             if (wasActive && !willBeActive)
             {
+                mScriptSystem.onEndPlay();
+
                 for (size_t i = 0; i < kTickGroupCount; i++)
-                    for (TRef<Component>& component : mComponentTickGroups[i])
+                    for (Component*& component : mComponentTickGroups[i])
                         component->onEndPlay();
+
+                releaseInputMapping();
 
                 Context::get().getPhysicsSystem().destroyScene(mPhysicsScene);
                 mPhysicsScene = nullptr;
@@ -703,6 +840,34 @@ namespace hyp
 
             mPlayState = state;
         }
+    }
+
+    void Scene::setInputMapping(InputMapping* mapping)
+    {
+        mInputMapping = mapping;
+        if (mPlayState != PlayState::Stopped)
+            applyInputMapping();
+    }
+
+    void Scene::applyInputMapping()
+    {
+        if (!mInputMapping)
+        {
+            releaseInputMapping();
+            return;
+        }
+
+        Context::get().getInputSystem().getPlayerInput().setMapping(mInputMapping);
+        mInputMappingApplied = true;
+    }
+
+    void Scene::releaseInputMapping()
+    {
+        if (!mInputMappingApplied)
+            return;
+
+        mInputMappingApplied = false;
+        Context::get().getInputSystem().getPlayerInput().setMapping(nullptr);
     }
 
     void Scene::requestStep()
@@ -738,12 +903,12 @@ namespace hyp
                 if (!entity)
                     continue;
 
-                for (const TRef<Component>& component : entity->getAllComponents())
+                for (Component* const& component : entity->getAllComponents())
                 {
                     if (!component->getClass()->isDerivedFrom(Collider::staticClass()))
                         continue;
 
-                    PhysicsBodyHandle bodyHandle = static_cast<Collider*>(component.get())->getBodyHandle();
+                    PhysicsBodyHandle bodyHandle = static_cast<Collider*>(component)->getBodyHandle();
                     if (bodyHandle.isValid())
                         result.ignoredBodies.push_back(bodyHandle);
                 }
@@ -786,8 +951,31 @@ namespace hyp
         return colliders;
     }
 
+    namespace
+    {
+        void appendScriptTriggerEvents(Collider& self, Collider& other, bool begin, std::vector<ScriptTriggerEvent>& outEvents)
+        {
+            const size_t first = outEvents.size();
+            for (Component* const& component : self.getEntity()->getAllComponents())
+            {
+                if (component->getClass()->isDerivedFrom(ScriptExecutor::staticClass()))
+                    outEvents.push_back({ static_cast<ScriptExecutor*>(component), &self, &other, begin });
+            }
+
+            std::stable_sort(outEvents.begin() + first, outEvents.end(),
+                [](const ScriptTriggerEvent& a, const ScriptTriggerEvent& b)
+                {
+                    if (a.executor->getScriptTickGroup() != b.executor->getScriptTickGroup())
+                        return a.executor->getScriptTickGroup() < b.executor->getScriptTickGroup();
+                    return a.executor->getExecutionOrder() < b.executor->getExecutionOrder();
+                }
+            );
+        }
+    }
+
     void Scene::dispatchOverlapEvents(std::span<const PhysicsOverlapEvent> events)
     {
+        std::vector<ScriptTriggerEvent> scriptEvents;
         for (const PhysicsOverlapEvent& event : events)
         {
             Collider* trigger = static_cast<Collider*>(findComponent(event.trigger));
@@ -797,7 +985,12 @@ namespace hyp
 
             trigger->notifyOverlap(*other, event.begin);
             other->notifyOverlap(*trigger, event.begin);
+
+            appendScriptTriggerEvents(*trigger, *other, event.begin, scriptEvents);
+            appendScriptTriggerEvents(*other, *trigger, event.begin, scriptEvents);
         }
+
+        mScriptSystem.onTriggerEvents(scriptEvents);
     }
 
     void Scene::setLumenEnabled(bool enabled)
@@ -881,12 +1074,19 @@ namespace hyp
         );
     }
 
-    HString Scene::makeUniqueName(HString name)
+    void Scene::releaseName(const Entity* entity)
+    {
+        auto it = mEntityByName.find(entity->getName());
+        if (it != mEntityByName.end() && it->second == entity)
+            mEntityByName.erase(it);
+    }
+
+    HString Scene::makeUniqueName(HString name, Entity* entity)
     {
         // 如果名字不冲突，直接返回并插入
-        if (!mExistingNames.contains(name))
+        if (!mEntityByName.contains(name))
         {
-            mExistingNames.emplace(name);
+            mEntityByName.emplace(name, entity);
             return name;
         }
 
@@ -898,9 +1098,9 @@ namespace hyp
         while (true)
         {
             uniqueName.setNumber(counter);
-            if (!mExistingNames.contains(uniqueName))
+            if (!mEntityByName.contains(uniqueName))
             {
-                mExistingNames.emplace(uniqueName);
+                mEntityByName.emplace(uniqueName, entity);
                 break;
             }
 
@@ -912,48 +1112,85 @@ namespace hyp
 
     void Scene::processPending()
     {
+        NoGCGuard guard(GarbageCollector::get());
         // onEndPlay() 里的 handler 可能再调 destroyEntity(), 新入队的留到下一次 processPending()。
-        std::vector<TRef<Entity>> destroyingEntities = std::move(mPendingDestroyEntities);
+        std::vector<Entity*> destroyingEntities = std::move(mPendingDestroyEntities);
         mPendingDestroyEntities.clear();
 
-        for (TRef<Entity>& entity : destroyingEntities)
+        for (Entity*& entity : destroyingEntities)
         {
             entity->removeAllComponents();
         }
 
+        std::vector<Component*> retiringComponents = std::move(mRetiringComponents);
+        mRetiringComponents.clear();
+
         if (!mPendingUnregisterComponents.empty())
         {
-            auto pendingUnregisterComponents = std::move(mPendingUnregisterComponents);
+            const size_t unregisterCount = mPendingUnregisterComponents.size();
 
             // 先把这一批的 onEndPlay() 全部跑完, 再统一 onUnregister(), 避免 A 的 onEndPlay()
             // 读到已经被同一批次里 B 的 onUnregister() 拆掉的状态。
-            if (mPlayState != PlayState::Stoped)
+            if (mPlayState != PlayState::Stopped)
             {
-                for (auto component : pendingUnregisterComponents)
-                    component->onEndPlay();
+                for (size_t i = 0; i < unregisterCount; ++i)
+                {
+                    if (Component* component = mPendingUnregisterComponents[i])
+                        component->onEndPlay();
+                }
             }
 
-            for (auto component : pendingUnregisterComponents)
+            for (size_t i = 0; i < unregisterCount; ++i)
             {
-                component->doUnregister();
-                mComponentByGuid.erase(component->getGuid());
-
-                size_t tickGroupIndex = static_cast<size_t>(component->getTickGroup());
-                auto it = std::find(mComponentTickGroups[tickGroupIndex].begin(), mComponentTickGroups[tickGroupIndex].end(), component);
-                assert(it != mComponentTickGroups[tickGroupIndex].end());
-                mComponentTickGroups[tickGroupIndex].erase(it);
+                if (Component* component = mPendingUnregisterComponents[i])
+                    executeComponentUnregister(component, false);
             }
+            mPendingUnregisterComponents.erase(
+                mPendingUnregisterComponents.begin(),
+                mPendingUnregisterComponents.begin() + static_cast<ptrdiff_t>(unregisterCount));
         }
 
+        if (!destroyingEntities.empty())
+        {
+            std::unordered_set<const Transform*> dyingTransforms;
+            dyingTransforms.reserve(destroyingEntities.size());
+            for (Entity* const& entity : destroyingEntities)
+                dyingTransforms.insert(&entity->getTransform());
+
+            std::erase_if(mTransformDependencies, [&dyingTransforms](const TransformDependency& dependency)
+            {
+                return dyingTransforms.contains(dependency.transform);
+            });
+        }
+
+        std::vector<Object*> retiringObjects;
+        retiringObjects.reserve(destroyingEntities.size() * 2 + retiringComponents.size());
+        for (Entity* const& entity : destroyingEntities)
+        {
+            retiringObjects.push_back(entity);
+            retiringObjects.push_back(&entity->getTransform());
+        }
+        for (Component* const& component : retiringComponents)
+            retiringObjects.push_back(component);
+        if (!retiringObjects.empty())
+            Object::retireObjects(retiringObjects);
+        for (Entity* const& entity : destroyingEntities)
+            entity->detachFromOwner();
+        for (Component* const& component : retiringComponents)
+            component->detachFromOwner();
         destroyingEntities.clear();
 
         if (!mPendingRegisterComponents.empty())
         {
+            const size_t registerCount = mPendingRegisterComponents.size();
             bool needSorts[kTickGroupCount] = { false };
-            auto pendingRegisterComponents = std::move(mPendingRegisterComponents);
-            for (auto component : pendingRegisterComponents)
+            for (size_t i = 0; i < registerCount; ++i)
             {
+                Component* component = mPendingRegisterComponents[i];
+                if (!component)
+                    continue;
                 component->doRegister();
+                component->getEntity()->markChanged();
                 mComponentByGuid.emplace(component->getGuid(), component);
 
                 size_t tickGroupIndex = static_cast<size_t>(component->getTickGroup());
@@ -971,12 +1208,30 @@ namespace hyp
             // 这一批 onRegister() 全部跑完之后再统一 onBeginPlay(), 避免 A 的 onBeginPlay()
             // 读到同一批次里还没 onRegister() 的 B 的半成品状态(比如同一帧生成的两个 Entity
             // 互相引用)。
-            if (mPlayState != PlayState::Stoped)
+            if (mPlayState != PlayState::Stopped)
             {
-                for (auto component : pendingRegisterComponents)
-                    component->onBeginPlay();
+                for (size_t i = 0; i < registerCount; ++i)
+                {
+                    if (Component* component = mPendingRegisterComponents[i])
+                    {
+                        if (component->getState() == Component::State::Registered)
+                            component->onBeginPlay();
+                    }
+                }
             }
+
+            mPendingRegisterComponents.erase(
+                mPendingRegisterComponents.begin(),
+                mPendingRegisterComponents.begin() + static_cast<ptrdiff_t>(registerCount));
         }
+
+    }
+
+    void Scene::flushPendingDestroy()
+    {
+        while (!mPendingDestroyEntities.empty() || !mPendingUnregisterComponents.empty() ||
+            !mRetiringComponents.empty() || !mPendingRegisterComponents.empty())
+            processPending();
     }
 
     void Scene::createSceneProxy(SceneProxyHandle handle)
@@ -1007,16 +1262,17 @@ namespace hyp
         auto s = new TStructure<Scene::Folder>("Scene.Folder");
         s->addProperty("Name", &Scene::Folder::name);
         s->addProperty("Child Folders", &Scene::Folder::childFolders);
-        s->addProperty("Entities", &Scene::Folder::entities);
+        s->addProperty("Entities", &Scene::Folder::entities, CopyPolicy::Shallow, PropertyFlags::Non_Owning);
         return s;
     }
 
     template <> Type* Reflection::createType<Scene>()
     {
         auto c = new TClass<Scene, Object, AllocateFrequency::Low>("Scene");
-        c->addProperty("Entities", &Scene::mEntities);
-        c->addProperty("Folders", &Scene::mFolders);
-        c->addProperty("Root Folders", &Scene::mRootFolders);
+        c->addProperty("Entities", &Scene::mEntities)->addAttribute(attr::Hidden{});
+        c->addProperty("Folders", &Scene::mFolders)->addAttribute(attr::Hidden{});
+        c->addProperty("Root Folders", &Scene::mRootFolders)->addAttribute(attr::Hidden{});
+        c->addProperty("Input Mapping", &Scene::mInputMapping)->addAttribute(attr::AssetPicker{})->setCustomSetter(&Scene::setInputMapping);
         return c;
     }
 }

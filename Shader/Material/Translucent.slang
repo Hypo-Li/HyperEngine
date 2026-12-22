@@ -6,9 +6,6 @@
 #include "BxDF.slang"
 #include "Light.slang"
 
-[[vk::binding(0, 3)]]
-StructuredBuffer<InstanceData> sInstanceData;
-
 // 半透明前向着色模板——跟 Opaque.slang 共享同一个 evaluateMaterial()/MaterialInput/MaterialOutput
 // 约定, 但不写 GBuffer: alpha blend 决定了必须在一次 draw 里把光照结果直接合成到 SceneColor,
 // 不能像 Opaque 那样先写 GBuffer 再交给屏幕空间的 DirectLighting/SkyLighting 处理。
@@ -112,6 +109,9 @@ float3 viewPosToLightVolumeUV(in float3 positionVS, in ViewData viewData)
 struct VSOuput
 {
     float4 svPosition : SV_Position;
+#if MATERIAL_USAGE != MATERIAL_USAGE_DEFAULT
+    float2 usageData : TEXCOORD10;
+#endif
     float3 positionVS : TEXCOORD0;
     float3 normalVS : TEXCOORD1;
     float4 tangentVS : TEXCOORD2;
@@ -138,14 +138,25 @@ struct VSStageOutput
 {
     VSOuput varyings;
     nointerpolation uint instanceIndex : TEXCOORD8;
+    nointerpolation uint subInstanceIndex : TEXCOORD9;
 };
 
-MaterialInput makeMaterialInput(in VSOuput vsout, in uint instanceIndex, in ViewData viewData, in bool isFrontFace)
+MaterialInput makeMaterialInput(in VSOuput vsout, in uint instanceIndex, in uint subInstanceIndex, in ViewData viewData, in bool isFrontFace)
 {
     MaterialInput mi;
+#if MATERIAL_USAGE == MATERIAL_USAGE_SPLINE_MESH
+    mi.splineDistance = vsout.usageData.x;
+    mi.splineNormalizedDistance = vsout.usageData.y;
+#elif MATERIAL_USAGE == MATERIAL_USAGE_GLOBE
+    mi.globeElevation = vsout.usageData.x;
+    mi.globeElevationExaggeration = vsout.usageData.y;
+#endif
+    mi.instanceIndex = instanceIndex;
+    mi.subInstanceIndex = subInstanceIndex;
     const float3x3 viewToWorldRot = transpose(viewData.worldToViewRot);
-    mi.normalWS = mul(normalize(vsout.normalVS), viewToWorldRot);
-    mi.tangentWS = float4(mul(normalize(vsout.tangentVS.xyz), viewToWorldRot), vsout.tangentVS.w);
+    const float facingSign = isFrontFace ? 1.0 : -1.0;
+    mi.normalWS = mul(normalize(vsout.normalVS), viewToWorldRot) * facingSign;
+    mi.tangentWS = float4(mul(normalize(vsout.tangentVS.xyz), viewToWorldRot), vsout.tangentVS.w * facingSign);
 #if VERTEX_HAS_COLOR
     mi.color = vsout.color;
 #else
@@ -185,16 +196,23 @@ MaterialInput makeMaterialInput(in VSOuput vsout, in uint instanceIndex, in View
 
     mi.viewDirWS = mul(viewData.worldToViewRot, normalize(-vsout.positionVS));
     mi.time = uFrameData.wrappedTime;
+    mi.frameIndex = uFrameData.frameIndex;
     mi.positionRWS = float4(mul(vsout.positionVS, viewToWorldRot), -vsout.positionVS.z);
+    mi.pixelPosition = vsout.svPosition.xyz;
+    mi.viewportSize = viewData.resolution.xy;
+    mi.positionWS.tile = viewData.cameraOrigin.tile;
+    mi.positionWS.offset = viewData.cameraOrigin.offset + mi.positionRWS.xyz;
     mi.relativeWorldToObject = calculateRelativeWorldToObject(
         sInstanceData[instanceIndex].worldToObjectRS,
         sInstanceData[instanceIndex].objectToWorld.getTranslation(),
         uViewData.cameraOrigin
     );
-    mi.twoSidedSign = isFrontFace ? 1.0 : -1.0;
+    mi.twoSidedSign = facingSign;
     return mi;
 }
 
+[MATERIAL_CONSTANTS]
+[MATERIAL_RESOURCES]
 [MATERIAL_IMPLEMENTATION]
 
 [shader("vertex")]
@@ -216,37 +234,68 @@ VSStageOutput VertexMain(in VSInput input)
     const float3x3 objectToViewNormalRot = mul(instanceData.objectToWorldNormalRot, uViewData.worldToViewRot);
 
     VSOuput output;
+#if VERTEX_VIEW_SPACE_POSITION
+    output.positionVS = geo.position;
+#else
     output.positionVS = mul(float4(geo.position, 1), objectToView).xyz;
+#endif
 
+#if HAS_VPO
     VertexPositionOffsetInput vpoi;
+#if VERTEX_VIEW_SPACE_POSITION
+    vpoi.positionOS = calculateObjectPositionFromView(
+        output.positionVS,
+        uViewData.worldToViewRot,
+        instanceData.worldToObjectRS,
+        instanceData.objectToWorld.getTranslation(),
+        uViewData.cameraOrigin
+    );
+#else
     vpoi.positionOS = geo.position;
+#endif
     vpoi.normalOS = geo.normal;
+    vpoi.tangentOS = geo.tangent;
     vpoi.time = uFrameData.wrappedTime;
     vpoi.objectToWorld = instanceData.objectToWorld;
+    vpoi.color = input.loadColor(0);
+    vpoi.texCoords[0] = input.loadTexCoord(0, 0);
+    vpoi.texCoords[1] = input.loadTexCoord(1, 0);
+    vpoi.texCoords[2] = input.loadTexCoord(2, 0);
+    vpoi.texCoords[3] = input.loadTexCoord(3, 0);
+    const float3 positionRWS = mul(uViewData.worldToViewRot, output.positionVS);
+    vpoi.positionRWS = positionRWS;
+    vpoi.positionWS = addWorldOffset(uViewData.cameraOrigin, positionRWS);
     output.positionVS += mul(evaluateVertexPositionOffset(vpoi), uViewData.worldToViewRot);
+#endif
 
     output.normalVS = mul(geo.normal, objectToViewNormalRot);
     output.tangentVS = float4(mul(geo.tangent.xyz, objectToViewRS), geo.tangent.w);
 #if VERTEX_HAS_COLOR
-    output.color = getColor(input);
+    output.color = input.loadColor(0);
 #endif
 #if VERTEX_HAS_TEXCOORD0
-    output.texCoord0 = getTexCoord0(input);
+    output.texCoord0 = input.loadTexCoord(0, 0);
 #endif
 #if VERTEX_HAS_TEXCOORD1
-    output.texCoord1 = getTexCoord1(input);
+    output.texCoord1 = input.loadTexCoord(1, 0);
 #endif
 #if VERTEX_HAS_TEXCOORD2
-    output.texCoord2 = getTexCoord2(input);
+    output.texCoord2 = input.loadTexCoord(2, 0);
 #endif
 #if VERTEX_HAS_TEXCOORD3
-    output.texCoord3 = getTexCoord3(input);
+    output.texCoord3 = input.loadTexCoord(3, 0);
 #endif
     output.svPosition = mul(float4(output.positionVS, 1), uViewData.viewToClip);
 
     VSStageOutput stageOutput;
+#if MATERIAL_USAGE == MATERIAL_USAGE_SPLINE_MESH
+    output.usageData = getSplineMaterialData(input, 0);
+#elif MATERIAL_USAGE == MATERIAL_USAGE_GLOBE
+    output.usageData = getGlobeMaterialData(input);
+#endif
     stageOutput.varyings = output;
     stageOutput.instanceIndex = instanceIndex;
+    stageOutput.subInstanceIndex = getSubInstanceIndex(input);
     return stageOutput;
 }
 
@@ -260,6 +309,9 @@ void evaluateDirectLight(
     float3 albedo,
     float3 F0,
     float a2,
+    float3 sheenColor,
+    float sheenRoughness,
+    float sheenScale,
     inout float3 diffuseSum,
     inout float3 specularSum
 )
@@ -294,8 +346,8 @@ void evaluateDirectLight(
     }
 
     float3 attenuatedIntensity = lightData.intensity * transmittance;
-    diffuseSum += attenuatedIntensity * (albedo * (1.0 - F) / PI) * NoL;
-    specularSum += attenuatedIntensity * (F * D * V) * NoL;
+    diffuseSum += attenuatedIntensity * (albedo * (1.0 - F) / PI) * NoL * sheenScale;
+    specularSum += attenuatedIntensity * ((F * D * V) * sheenScale + sheenColor * charlieSheen(sheenRoughness, NoV, NoL, NoH)) * NoL;
 }
 
 // 点光源版本, 逻辑跟 evaluateDirectLight 一致, 只是光方向/衰减换成 PointLightAttenuation.slang
@@ -309,6 +361,9 @@ void evaluatePointLight(
     float3 albedo,
     float3 F0,
     float a2,
+    float3 sheenColor,
+    float sheenRoughness,
+    float sheenScale,
     inout float3 diffuseSum,
     inout float3 specularSum
 )
@@ -330,8 +385,8 @@ void evaluatePointLight(
     float V = V_SmithGGXCorrelated(NoV, NoL, a2);
 
     float3 attenuatedIntensity = lightData.intensity * attenuation;
-    diffuseSum += attenuatedIntensity * (albedo * (1.0 - F) / PI) * NoL;
-    specularSum += attenuatedIntensity * (F * D * V) * NoL;
+    diffuseSum += attenuatedIntensity * (albedo * (1.0 - F) / PI) * NoL * sheenScale;
+    specularSum += attenuatedIntensity * ((F * D * V) * sheenScale + sheenColor * charlieSheen(sheenRoughness, NoV, NoL, NoH)) * NoL;
 }
 
 // 聚光灯版本, 逻辑跟 evaluatePointLight 一致, 只是方向/衰减换成 evaluateSpotLightVector
@@ -344,6 +399,9 @@ void evaluateSpotLight(
     float3 albedo,
     float3 F0,
     float a2,
+    float3 sheenColor,
+    float sheenRoughness,
+    float sheenScale,
     inout float3 diffuseSum,
     inout float3 specularSum
 )
@@ -365,15 +423,20 @@ void evaluateSpotLight(
     float V = V_SmithGGXCorrelated(NoV, NoL, a2);
 
     float3 attenuatedIntensity = lightData.intensity * attenuation;
-    diffuseSum += attenuatedIntensity * (albedo * (1.0 - F) / PI) * NoL;
-    specularSum += attenuatedIntensity * (F * D * V) * NoL;
+    diffuseSum += attenuatedIntensity * (albedo * (1.0 - F) / PI) * NoL * sheenScale;
+    specularSum += attenuatedIntensity * ((F * D * V) * sheenScale + sheenColor * charlieSheen(sheenRoughness, NoV, NoL, NoH)) * NoL;
 }
 
 [shader("fragment")]
-float4 FragmentMain(in VSOuput vsout, nointerpolation uint instanceIndex : TEXCOORD8, bool isFrontFace : SV_IsFrontFace)
+float4 FragmentMain(
+    in VSOuput vsout,
+    nointerpolation uint instanceIndex : TEXCOORD8,
+    nointerpolation uint subInstanceIndex : TEXCOORD9,
+    bool isFrontFace : SV_IsFrontFace
+)
 {
-    MaterialInput mi = makeMaterialInput(vsout, instanceIndex, uViewData, isFrontFace);
-    MaterialOutput mo;
+    MaterialInput mi = makeMaterialInput(vsout, instanceIndex, subInstanceIndex, uViewData, isFrontFace);
+    MaterialOutput mo = makeMaterialOutput(mi);
     evaluateMaterial(mi, mo);
 
     const float alpha = saturate(mo.opacity);
@@ -402,15 +465,31 @@ float4 FragmentMain(in VSOuput vsout, nointerpolation uint instanceIndex : TEXCO
     float a2 = a * a;
     float3 F0 = lerp(float3(0.16 * mo.specular * mo.specular), mo.baseColor, mo.metallic);
 
+    float3 sheenColor = float3(0.0);
+    float sheenRoughness = 0.5;
+#if SHADING_MODEL == SHADING_MODEL_SHEEN
+    sheenColor = saturate(mo.sheenColor);
+    sheenRoughness = saturate(mo.sheenRoughness);
+#elif SHADING_MODEL == SHADING_MODEL_FROM_MATERIAL
+    if (mo.shadingModel == ShadingModel::Sheen)
+    {
+        sheenColor = saturate(mo.sheenColor);
+        sheenRoughness = saturate(mo.sheenRoughness);
+    }
+#endif
+    float sheenNoV = max(dot(normalWS, mi.viewDirWS), 0.0);
+    float sheenAlbedo = any(sheenColor > 0.0) ? DfgLut.SampleLevel(NoMipSampler, float2(sheenNoV, sheenRoughness), 0.0).b : 0.0;
+    float sheenScale = sheenBaseScale(sheenColor, sheenAlbedo);
+
     float3 diffuseSum = float3(0);
     float3 specularSum = float3(0);
     if (kForwardLighting.lightCount > 0)
     {
-        evaluateDirectLight(kForwardLighting.lightIndex0, vsout.positionVS, normalWS, mi.viewDirWS, albedo, F0, a2, diffuseSum, specularSum);
+        evaluateDirectLight(kForwardLighting.lightIndex0, vsout.positionVS, normalWS, mi.viewDirWS, albedo, F0, a2, sheenColor, sheenRoughness, sheenScale, diffuseSum, specularSum);
     }
     if (kForwardLighting.lightCount > 1)
     {
-        evaluateDirectLight(kForwardLighting.lightIndex1, vsout.positionVS, normalWS, mi.viewDirWS, albedo, F0, a2, diffuseSum, specularSum);
+        evaluateDirectLight(kForwardLighting.lightIndex1, vsout.positionVS, normalWS, mi.viewDirWS, albedo, F0, a2, sheenColor, sheenRoughness, sheenScale, diffuseSum, specularSum);
     }
 
     // 点光源/聚光灯: 按当前 instance 在 sInstanceLightIndices 里查表(两种类型共用同一份剔选,
@@ -422,11 +501,11 @@ float4 FragmentMain(in VSOuput vsout, nointerpolation uint instanceIndex : TEXCO
         uint lightIndex = sInstanceLightIndices[localLightOffset + i];
         if (sLightData[lightIndex].type == LightType::Spot)
         {
-            evaluateSpotLight(lightIndex, vsout.positionVS, normalWS, mi.viewDirWS, albedo, F0, a2, diffuseSum, specularSum);
+            evaluateSpotLight(lightIndex, vsout.positionVS, normalWS, mi.viewDirWS, albedo, F0, a2, sheenColor, sheenRoughness, sheenScale, diffuseSum, specularSum);
         }
         else // Point
         {
-            evaluatePointLight(lightIndex, vsout.positionVS, normalWS, mi.viewDirWS, albedo, F0, a2, diffuseSum, specularSum);
+            evaluatePointLight(lightIndex, vsout.positionVS, normalWS, mi.viewDirWS, albedo, F0, a2, sheenColor, sheenRoughness, sheenScale, diffuseSum, specularSum);
         }
     }
 
@@ -439,7 +518,7 @@ float4 FragmentMain(in VSOuput vsout, nointerpolation uint instanceIndex : TEXCO
     float4 shB = LightVolumeB.SampleLevel(NoMipSampler, lightVolumeUV, 0.0);
     float4 normalWS1 = float4(normalWS, 1.0);
     float3 indirectIrradiance = float3(dot(shR, normalWS1), dot(shG, normalWS1), dot(shB, normalWS1));
-    diffuseSum += albedo / PI * max(indirectIrradiance, float3(0.0));
+    diffuseSum += albedo / PI * max(indirectIrradiance, float3(0.0)) * sheenScale;
 
     // 间接光照的镜面反射部分不走体积纹理(方向性太强, 体素分辨率装不下), 直接采样天光的
     // prefilter cubemap, 跟 evaluateIBL() 给不透明物体算 Fr 是同一套公式
@@ -447,7 +526,15 @@ float4 FragmentMain(in VSOuput vsout, nointerpolation uint instanceIndex : TEXCO
     float translucentNoV = max(dot(normalWS, mi.viewDirWS), 0.0);
     float2 translucentDfg = DfgLut.SampleLevel(NoMipSampler, float2(translucentNoV, roughness), 0.0).rg;
     specularSum += evaluateIBLSpecular(F0, roughness, normalWS, reflectDirWS, translucentDfg, SkyLightSpecularPrefilter, PrefilterSampler)
-        * SkyLightData[kSkyLightRadianceScaleIndex].xyz;
+        * SkyLightData[kSkyLightRadianceScaleIndex].xyz * sheenScale;
+    if (any(sheenColor > 0.0))
+    {
+        uint width, height, mipCount;
+        SkyLightSpecularPrefilter.GetDimensions(0, width, height, mipCount);
+        float mip = sheenRoughness * (2.0 - sheenRoughness) * max(float(mipCount) - 1.0, 0.0);
+        specularSum += sheenColor * sheenAlbedo * SkyLightSpecularPrefilter.SampleLevel(PrefilterSampler, reflectDirWS, mip).rgb
+            * SkyLightData[kSkyLightRadianceScaleIndex].xyz;
+    }
 
     // 预乘 alpha: 混合系数 (One, OneMinusSrcAlpha), 自发光和漫反射项乘 alpha 融入背景, 高光项不乘 alpha
     // 直接叠加, 不会被半透明的 alpha 削弱

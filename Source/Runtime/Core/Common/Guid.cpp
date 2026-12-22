@@ -1,6 +1,7 @@
 #include "Guid.h"
 #include "../Reflection/Reflection.h"
 #include <cassert>
+#include <charconv>
 #include <cstring>
 #ifdef _WIN32
 #include <objbase.h>
@@ -54,6 +55,31 @@ namespace hyp
         return result;
     }
 
+    Guid Guid::fromString(std::string_view string)
+    {
+        if (string.size() != 36 || string[8] != '-' || string[13] != '-' || string[18] != '-' || string[23] != '-')
+            return Guid();
+
+        auto parseHex = [&string](size_t offset, size_t length, uint32_t& outValue)
+        {
+            const char* begin = string.data() + offset;
+            const auto result = std::from_chars(begin, begin + length, outValue, 16);
+            return result.ec == std::errc() && result.ptr == begin + length;
+        };
+
+        uint32_t a = 0, bHigh = 0, bLow = 0, cHigh = 0, cLow = 0, d = 0;
+        if (!parseHex(0, 8, a) || !parseHex(9, 4, bHigh) || !parseHex(14, 4, bLow) ||
+            !parseHex(19, 4, cHigh) || !parseHex(24, 4, cLow) || !parseHex(28, 8, d))
+            return Guid();
+
+        Guid result;
+        result.A = a;
+        result.B = (bHigh << 16) | bLow;
+        result.C = (cHigh << 16) | cLow;
+        result.D = d;
+        return result;
+    }
+
     Guid Guid::newGuid()
     {
         Guid result;
@@ -65,13 +91,13 @@ namespace hyp
 #elif defined(__linux__)
         static_assert(sizeof(Guid) == sizeof(uuid_t));
         uuid_t uuid;
-        uuid_generate(uuid);
+        uuid_generate_random(uuid);
         std::memcpy(&result, &uuid, sizeof(Guid));
 #endif
         return result;
     }
 
-    template <> Type* Reflection::createType<Guid>()
+    template <> HYP_API Type* Reflection::createType<Guid>()
     {
         auto s = new TStructure<Guid>("Guid");
         s->addProperty("A", &Guid::A);

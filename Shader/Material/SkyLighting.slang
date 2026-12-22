@@ -8,7 +8,7 @@
 SamplerState LinearSampler;
 
 [[vk::binding(1, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(2, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -41,6 +41,8 @@ Texture2D<float> AmbientOcclusionImage;
 
 [[vk::binding(10, 2)]]
 Texture2D<float4> GbufferDImage;
+[[vk::binding(11, 2)]]
+Texture2D<uint> GbufferEImage;
 
 struct SkyLightingPushConstants
 {
@@ -70,10 +72,11 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
         return float4(0, 0, 0, 1);
     }
 
-    uint2 gbufferA = GbufferAImage[uint2(svPosition.xy)];
+    float4 gbufferA = GbufferAImage[uint2(svPosition.xy)];
     float4 gbufferB = GbufferBImage[uint2(svPosition.xy)];
     float4 gbufferC = GbufferCImage[uint2(svPosition.xy)];
     float4 gbufferD = GbufferDImage[uint2(svPosition.xy)];
+    uint gbufferE = GbufferEImage[uint2(svPosition.xy)];
 
     float2 uv = svPosition.xy / uViewData.resolution.xy;
 
@@ -83,7 +86,7 @@ float4 FragmentMain(in float4 svPosition : SV_Position) : SV_Target
     float3 viewDirVS = normalize(-fragPosVS.xyz);
     float3 viewDirWS = mul(uViewData.worldToViewRot, viewDirVS);
 
-    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, viewDirWS);
+    ShadingParams sp = decodeShadingParams(gbufferA, gbufferB, gbufferC, gbufferD, gbufferE, viewDirWS);
     if (sp.shadingModel == ShadingModel::Unlit)
     {
         return float4(0, 0, 0, 1);

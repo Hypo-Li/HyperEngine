@@ -39,7 +39,7 @@ Texture2D<float2> SceneHZBImage;
 Texture2D<float4> VelocityImage;
 
 [[vk::binding(7, 2)]]
-Texture2D<float4> TAAHistoryColor;
+Texture2D<float4> SceneColorHistory;
 
 [[vk::binding(8, 2)]]
 Texture2D<float> SceneDepthHistory;
@@ -280,7 +280,7 @@ void ComputeMain(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThrea
                     float2 halfTexel = 0.5 * uViewData.resolution.zw;
                     float2 historyColorUV = clamp(hitHistoryUV, halfTexel, 1.0 - halfTexel);
                     float preExposureCorrection = getPreExposure(uViewData) / max(uViewData.prevPreExposure, 0.0001);
-                    float3 lighting = TAAHistoryColor.SampleLevel(PointClampSampler, historyColorUV, 0.0).rgb * preExposureCorrection;
+                    float3 lighting = SceneColorHistory.SampleLevel(PointClampSampler, historyColorUV, 0.0).rgb * preExposureCorrection;
 
                     // UE IsTraceMoving(LumenScreenProbeTracingCommon.ush:28-46): 命中点世界速度(靠历史重投影反推,
                     // 不是精确值)跟探针自己的世界速度比, 相对差异超过阈值就算这条光线的光照在动
@@ -304,7 +304,7 @@ void ComputeMain(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThrea
 
         GlobalDistanceFieldCascadeInfo cascades[kGlobalDistanceFieldCascadeCount];
         for (uint i = 0; i < uint(kGlobalDistanceFieldCascadeCount); ++i)
-            cascades[i] = globalDistanceFieldCascadeInfoAtIndex(uViewData.cameraOrigin, i);
+            cascades[i] = globalDistanceFieldCascadeInfoAtIndex(GdfIndirection, i);
 
         // M3c: Mesh SDF 近场, 覆盖 [屏幕追踪结束的地方, kTraceMeshSDFsDistance] 这一段, 排在
         // GDF 之前——GDF 起点相应从 kMinTraceDistance 改成 kTraceMeshSDFsDistance

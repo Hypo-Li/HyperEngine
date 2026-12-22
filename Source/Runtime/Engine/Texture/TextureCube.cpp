@@ -3,7 +3,7 @@
 #include "../Context.h"
 #include <Core/Math/Math.h>
 #include <RenderBase/RenderFrontend.h>
-#include <RenderBase/TextureProxy.h>
+#include <RenderBase/Proxy/TextureProxy.h>
 
 #include <algorithm>
 #include <cassert>

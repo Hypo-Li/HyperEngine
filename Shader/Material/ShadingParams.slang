@@ -20,16 +20,17 @@ struct ShadingParams
     float clearCoatRoughness;
     float3 clearCoatNormalWS;
 
-    float3 fuzzColor;            // 只有 shadingModel==ShadingModel::Cloth 时有意义
-    float clothAmount;
+    float3 sheenColor;            // 只有 shadingModel==ShadingModel::Sheen 时有意义
+    float sheenRoughness;
 };
 
 // 输入是已经采样好的 GBuffer 原始 texel 值(不是纹理句柄)——两个消费 pass 各自的纹理声明/
 // binding index 不一样, 采样这一步没法共享, 能共享的是"采样完之后怎么解码成材质数据"这一段
-ShadingParams decodeShadingParams(uint2 gbufferA, float4 gbufferB, float4 gbufferC, float4 gbufferD, float3 viewDirWS)
+ShadingParams decodeShadingParams(float4 gbufferA, float4 gbufferB, float4 gbufferC, float4 gbufferD, uint gbufferE, float3 viewDirWS)
 {
     ShadingParams sp;
-    sp.normalWS = decodeGBufferNormal(gbufferA.x);
+    const float3 gbufferNormalWS = decodeGBufferNormal(gbufferA);
+    sp.normalWS = gbufferNormalWS;
     sp.viewDirWS = viewDirWS;
 
     float metallic = gbufferB.x;
@@ -42,24 +43,26 @@ ShadingParams decodeShadingParams(uint2 gbufferA, float4 gbufferB, float4 gbuffe
 
     unpackShadingModelByte(gbufferB.w, sp.shadingModel, sp.hasAnisotropy);
 
+    if (sp.shadingModel == ShadingModel::Clear_Coat)
+        sp.normalWS = decodeBaseNormalDelta(gbufferD.zw, gbufferNormalWS);
+
     sp.anisotropyTangentWS = float3(0, 0, 0);
     sp.anisotropyStrength = 0.0;
     if (sp.hasAnisotropy)
     {
         float3 rawTangent; float strength;
-        decodeAnisotropy(gbufferA.y, rawTangent, strength);
+        decodeAnisotropy(gbufferE, rawTangent, strength);
         sp.anisotropyTangentWS = orthogonalizeTangent(rawTangent, sp.normalWS);
         sp.anisotropyStrength = strength;
     }
 
     sp.clearCoat = 0.0;
     sp.clearCoatRoughness = 0.0;
-    sp.clearCoatNormalWS = sp.normalWS;
+    sp.clearCoatNormalWS = gbufferNormalWS;
     if (sp.shadingModel == ShadingModel::Clear_Coat)
     {
         sp.clearCoat = gbufferD.x;
-        sp.clearCoatRoughness = max(gbufferD.y, 0.045);
-        sp.clearCoatNormalWS = decodeClearCoatNormalDelta(gbufferD.zw, sp.normalWS);
+        sp.clearCoatRoughness = max(gbufferD.y, 0.001);
         // f0ClearCoatToSurface() 近似的是 F0->IOR->F0 往返变换, 只对电介质有物理意义——金属的
         // F0 是复折射率决定的反射率颜色, 不适用这个变换, 所以只重映射电介质基线, 再按 metallic
         // 插值混回金属色, 而不是对已经跟 baseColor 混合过的 sp.F0 整体重映射
@@ -67,12 +70,12 @@ ShadingParams decodeShadingParams(uint2 gbufferA, float4 gbufferB, float4 gbuffe
         sp.F0 = lerp(remappedDielectricF0, gbufferC.xyz, metallic);
     }
 
-    sp.fuzzColor = float3(0.0);
-    sp.clothAmount = 0.0;
-    if (sp.shadingModel == ShadingModel::Cloth)
+    sp.sheenColor = float3(0.0);
+    sp.sheenRoughness = 0.0;
+    if (sp.shadingModel == ShadingModel::Sheen)
     {
-        sp.fuzzColor = gbufferD.rgb * gbufferD.rgb;
-        sp.clothAmount = gbufferD.a;
+        sp.sheenColor = gbufferD.rgb * gbufferD.rgb;
+        sp.sheenRoughness = gbufferD.a;
     }
     return sp;
 }

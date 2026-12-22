@@ -40,21 +40,13 @@ namespace hyp::vk
             return VK_FORMAT_R8G8B8A8_SRGB;
         case rhi::TextureFormat::BGRA8_UNORM:
             return VK_FORMAT_B8G8R8A8_UNORM;
-        case rhi::TextureFormat::BGRA8_SNORM:
-            return VK_FORMAT_B8G8R8A8_SNORM;
-        case rhi::TextureFormat::BGRA8_UINT:
-            return VK_FORMAT_B8G8R8A8_UINT;
-        case rhi::TextureFormat::BGRA8_SINT:
-            return VK_FORMAT_B8G8R8A8_SINT;
         case rhi::TextureFormat::BGRA8_SRGB:
             return VK_FORMAT_B8G8R8A8_SRGB;
-        case rhi::TextureFormat::A2RGB10_UNORM_PACK32:
-            return VK_FORMAT_A2R10G10B10_UNORM_PACK32;
-        case rhi::TextureFormat::A2BGR10_UNORM_PACK32:
+        case rhi::TextureFormat::RGB10A2_UNORM:
             return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
-        case rhi::TextureFormat::B10G11R11_UFLOAT_PACK32:
+        case rhi::TextureFormat::RG11B10_UFLOAT:
             return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
-        case rhi::TextureFormat::E5B9G9R9_UFLOAT_PACK32:
+        case rhi::TextureFormat::RGB9E5_UFLOAT:
             return VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
         case rhi::TextureFormat::R16_UNORM:
             return VK_FORMAT_R16_UNORM;

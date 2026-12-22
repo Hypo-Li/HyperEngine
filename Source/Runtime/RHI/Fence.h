@@ -1,12 +1,12 @@
 #pragma once
-#include <Core/Common/Refable.h>
+#include <Core/Common/RefCounted.h>
 
 #include <limits>
 
 namespace hyp::rhi
 {
     class Device;
-    class Fence : public Refable
+    class Fence : public RefCounted
     {
     public:
         Fence(const Device& device) : mDevice(device) {}

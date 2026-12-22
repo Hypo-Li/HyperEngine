@@ -1,5 +1,6 @@
 #pragma once
-#include "Resource.h"
+#include <Core/Common/Api.h>
+#include <RenderBase/RenderGraph/Resource.h>
 #include <RHI/Swapchain.h>
 #include <RHI/CommandList.h>
 
@@ -10,13 +11,14 @@
 namespace hyp
 {
     class RenderBackend;
+    class GpuTimer;
 }
 
 namespace hyp::rg
 {
     class PassBase;
     class RenderGraph;
-    class ExecuteContext
+    class HYP_API ExecuteContext
     {
         friend class PassBase;
     public:
@@ -56,11 +58,18 @@ namespace hyp::rg
 
         void endPass() const noexcept;
 
+        void setGpuTimer(GpuTimer* gpuTimer) noexcept
+        {
+            mGpuTimer = gpuTimer;
+        }
+
     private:
         void setPass(PassBase* pass) noexcept
         {
             mPass = pass;
         }
+
+        void markGpuTime(HString name) const;
 
         std::span<const rhi::BufferBarrier> getPrePassBufferBarriers(uint16_t begin, uint16_t count) const noexcept;
 
@@ -77,6 +86,7 @@ namespace hyp::rg
         rhi::Swapchain& mSwapchain;
         uint32_t mFrameIndex;
         PassBase* mPass;
+        GpuTimer* mGpuTimer = nullptr;
     };
 
     enum class PassFlags
@@ -89,7 +99,7 @@ namespace hyp::rg
 
     class RenderGraph;
     class PassNode;
-    class PassBase
+    class HYP_API PassBase
     {
         friend class RenderGraph;
         friend class PassNode;
@@ -185,7 +195,7 @@ namespace hyp::rg
         ArenaVector<PassDependencyRecord> mDependencyRecords;
     };
 
-    class ComputePass : public PassBase
+    class HYP_API ComputePass : public PassBase
     {
     public:
         ComputePass(HString name, PassFlags flags, Arena& arena) : PassBase(name, PassType::Compute, flags, arena) {}
@@ -195,7 +205,7 @@ namespace hyp::rg
         void endPass(rhi::CommandList& cmdList) noexcept override;
     };
 
-    class TransferPass : public PassBase
+    class HYP_API TransferPass : public PassBase
     {
     public:
         TransferPass(HString name, PassFlags flags, Arena& arena) : PassBase(name, PassType::Transfer, flags, arena) {}
@@ -206,7 +216,7 @@ namespace hyp::rg
     };
 
     static constexpr uint32_t kMaxColorAttachmentCount = 8;
-    class GraphicsPass : public PassBase
+    class HYP_API GraphicsPass : public PassBase
     {
         friend class RenderGraph;
     public:
@@ -241,7 +251,7 @@ namespace hyp::rg
         uint32_t mDepthStencilAccessRecordIndex = UINT32_MAX;
     };
 
-    class PresentPass : public PassBase
+    class HYP_API PresentPass : public PassBase
     {
     public:
         PresentPass(HString name, PassFlags flags, Arena& arena) : PassBase(name, PassType::Present, flags, arena) {}
@@ -398,7 +408,7 @@ namespace hyp::rg
         Execute mExecute;
     };
 
-    class PassNode final : public DAG::Node
+    class HYP_API PassNode final : public DAG::Node
     {
     public:
         PassNode(DAG& dag, PassBase* pass) noexcept;
@@ -410,9 +420,20 @@ namespace hyp::rg
             return mPass;
         }
 
+        void setDebugGroupId(int32_t groupId) noexcept
+        {
+            mDebugGroupId = groupId;
+        }
+
+        int32_t getDebugGroupId() const noexcept
+        {
+            return mDebugGroupId;
+        }
+
         void execute(ExecuteContext& context) const;
 
     private:
         PassBase* mPass;
+        int32_t mDebugGroupId = -1;
     };
 }

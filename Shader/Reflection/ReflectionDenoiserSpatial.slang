@@ -15,7 +15,7 @@ Texture2D<float4> SpecularAndSecondMoment;
 Texture2D<float> NumFramesAccumulated;
 
 [[vk::binding(2, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(3, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -25,6 +25,8 @@ Texture2D<float4> GbufferCImage;
 
 [[vk::binding(5, 2)]]
 Texture2D<float4> GbufferDImage;
+[[vk::binding(8, 2)]]
+Texture2D<uint> GbufferEImage;
 
 [[vk::binding(6, 2)]]
 DepthTexture2D SceneDepthImage;
@@ -67,7 +69,7 @@ SpatialMaterial readSpatialMaterial(uint2 pixel)
     material.viewPosition = reflectionViewPositionAtDepth(screenUV, material.linearDepth, uViewData);
     float3 viewDirWS = mul(uViewData.worldToViewRot, normalize(-material.viewPosition));
 
-    ShadingParams sp = decodeShadingParams(GbufferAImage[pixel], GbufferBImage[pixel], GbufferCImage[pixel], GbufferDImage[pixel], viewDirWS);
+    ShadingParams sp = decodeShadingParams(GbufferAImage[pixel], GbufferBImage[pixel], GbufferCImage[pixel], GbufferDImage[pixel], GbufferEImage[pixel], viewDirWS);
     bool isClearCoat = sp.shadingModel == ShadingModel::Clear_Coat;
     material.topLayerRoughness = isClearCoat ? sp.clearCoatRoughness : sp.roughness;
     material.normalVS = mul(isClearCoat ? sp.clearCoatNormalWS : sp.normalWS, uViewData.worldToViewRot);

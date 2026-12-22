@@ -1,9 +1,14 @@
-#include "SceneRenderer.h"
-#include "MeshRenderProxy.h"
-#include "RenderPipeline.h"
+#include <Renderer/SceneRenderer.h>
+#include <Renderer/Proxy/Drawable/MeshRenderProxy.h>
+#include <Renderer/RenderPipeline.h>
+#include <Renderer/RenderPass/Globe/GlobeImageryPass.h>
+#include <Renderer/RenderPass/VirtualGeometry/VirtualGeometryRasterPass.h>
+
+#include <Core/Math/Math.h>
 
 #include <cassert>
 #include <execution>
+#include <optional>
 #include <ranges>
 
 namespace hyp
@@ -13,7 +18,7 @@ namespace hyp
     {
     }
 
-    struct UploadData
+    struct GlobalUploadData
     {
         SceneProxy* scene;
         // RenderTargets 需要初始化为 Sampled 布局
@@ -32,14 +37,30 @@ namespace hyp
         std::vector<RenderData> renderData(sceneViewCount);
 
         std::vector<const SceneView*> sceneViewPtrs;
+        std::vector<VisualizationMask> visualizationMasks;
         sceneViewPtrs.reserve(sceneViewCount);
+        visualizationMasks.reserve(sceneViewCount);
         for (auto& sceneViewGroup : sceneViewGroups)
         {
+            VisualizationMask groupVisualizationMask;
+            if (sceneViewGroup.getType() == SceneViewGroup::Type::Camera)
+            {
+                const CameraProxy* camera = sceneViewGroup.getViewSource<CameraViewSource>();
+                if (camera)
+                    groupVisualizationMask = camera->getVisualizationMask();
+            }
+
             for (auto& sceneView : sceneViewGroup.getSceneViews())
             {
                 sceneViewPtrs.push_back(&sceneView);
+                visualizationMasks.push_back(groupVisualizationMask);
             }
         }
+
+        FrameContext& frameContext = mRendererContext.getRenderBackend().getFrameContext();
+        const bool timeCull = frameContext.isTimingCapture();
+        if (timeCull)
+            frameContext.getCullTimer().start();
 
 #define USE_PARALLEL_CULL 1
 #if USE_PARALLEL_CULL
@@ -50,7 +71,7 @@ namespace hyp
             std::for_each(std::execution::par, range.begin(), range.end(),
                 [&](size_t i)
                 {
-                    cull(scene, *sceneViewPtrs[i], renderData[i]);
+                    cull(scene, *sceneViewPtrs[i], renderData[i], visualizationMasks[i]);
                 }
             );
         }
@@ -59,13 +80,20 @@ namespace hyp
         {
             for (size_t i = 0; i < sceneViewPtrs.size(); i++)
             {
-                cull(scene, *sceneViewPtrs[i], renderData[i]);
+                cull(scene, *sceneViewPtrs[i], renderData[i], visualizationMasks[i]);
             }
         }
 
-        renderGraph.addTransferPass<UploadData>(
-            "Upload"_hs,
-            [&](rg::RenderGraph::Builder& builder, UploadData& data)
+        if (timeCull)
+            frameContext.getCullTimer().stop();
+
+        std::optional<ScopedTimer> graphBuildTimer;
+        if (timeCull)
+            graphBuildTimer.emplace(frameContext.getGraphBuildTimer());
+
+        renderGraph.addTransferPass<GlobalUploadData>(
+            "GlobalUpload"_hs,
+            [&](rg::RenderGraph::Builder& builder, GlobalUploadData& data)
             {
                 builder.markSideEffect();
 
@@ -96,7 +124,7 @@ namespace hyp
                     data.viewDatas.emplace_back(sceneView->makeViewData());
                 }
             },
-            [](rg::ExecuteContext& context, UploadData& data)
+            [](rg::ExecuteContext& context, GlobalUploadData& data)
             {
                 auto& cmdList = context.getCommandList();
                 data.scene->prepare(cmdList);
@@ -109,23 +137,32 @@ namespace hyp
                 for (const CameraProxy* cameraProxy : data.cameras)
                 {
                     PostProcessState& postProcess = cameraProxy->getPostProcessState();
+                    auto& cloudHistory = cameraProxy->getViewRenderState().getCloudHistory();
+                    auto& lumenHistory = cameraProxy->getViewRenderState().getLumenHistory();
+                    auto& sceneHistory = cameraProxy->getViewRenderState().getSceneHistory();
                     postProcess.prepareColorGradingLut(cmdList);
                     postProcess.prepareAutoExposureData(cmdList);
-                    postProcess.prepareTAAHistory(cmdList);
+                    postProcess.prepareExposureCompensationCurve(cmdList);
+                    sceneHistory.prepareSceneColorHistory(cmdList);
+                    cloudHistory.prepareCloudColorHistory(cmdList);
+                    cloudHistory.prepareCloudDepthHistory(cmdList);
                     postProcess.prepareAOHistory(cmdList);
-                    postProcess.prepareSceneDepthHistory(cmdList);
-                    postProcess.prepareDiffuseIndirectHistory(cmdList);
-                    postProcess.prepareShortRangeAOHistory(cmdList);
-                    postProcess.prepareRoughSpecularIndirectHistory(cmdList);
-                    postProcess.prepareScreenProbeLightingHistory(cmdList);
-                    postProcess.prepareReflectionHistory(cmdList);
+                    sceneHistory.prepareSceneDepthHistory(cmdList);
+                    sceneHistory.prepareSceneHZBHistory(cmdList);
+                    lumenHistory.prepareDiffuseIndirectHistory(cmdList);
+                    lumenHistory.prepareShortRangeAOHistory(cmdList);
+                    lumenHistory.prepareRoughSpecularIndirectHistory(cmdList);
+                    lumenHistory.prepareScreenProbeLightingHistory(cmdList);
+                    lumenHistory.prepareReflectionHistory(cmdList);
                 }
-
-                context.getRenderBackend().getPrepareQueue().flush(cmdList);
 
                 data.viewDataManager->updateViewData(cmdList, data.viewIds, data.viewDatas);
             }
         );
+
+        GlobeManager* globeManager = scene.getGlobeManager();
+        if (globeManager && globeManager->hasLayerWork())
+            GlobeImageryPass::addToRenderGraph(renderGraph, mRendererContext, *globeManager, scene.getSceneId());
 
         size_t renderDataIndex = 0;
         for (auto& sceneViewGroup : sceneViewGroups)
@@ -166,6 +203,8 @@ namespace hyp
                 break;
             }
         }
+
+        VirtualGeometryRasterPass::addStreamingReadbackToRenderGraph(renderGraph, mRendererContext, scene);
     }
 
     uint64_t SceneRenderer::makeOpaqueSortKey(
@@ -173,6 +212,7 @@ namespace hyp
         uint32_t vertexLayoutId,
         uint32_t geometryId,
         uint32_t sectionIndex,
+        bool receiveDecals,
         float distance,
         float maxDistance
     )
@@ -182,7 +222,8 @@ namespace hyp
         sortKey |= (static_cast<uint64_t>(vertexLayoutId) & 0xFF) << 36;    // 8 bit
         sortKey |= (static_cast<uint64_t>(geometryId) & 0xFFFFF) << 16;     // 20 bit
         sortKey |= (static_cast<uint64_t>(sectionIndex) & 0xF) << 12;       // 4 bit
-        sortKey |= static_cast<uint64_t>((std::min(distance, maxDistance) / maxDistance) * 4096) & 0xFFF; // 12 bit
+        sortKey |= static_cast<uint64_t>(receiveDecals ? 1 : 0) << 11;      // 1 bit
+        sortKey |= static_cast<uint64_t>((std::min(distance, maxDistance) / maxDistance) * 2048) & 0x7FF; // 11 bit
         return sortKey;
     }
 
@@ -203,6 +244,17 @@ namespace hyp
         return sortKey;
     }
 
+    uint64_t SceneRenderer::makeDecalSortKey(
+        int8_t sortOrder,
+        uint32_t materialId
+    )
+    {
+        uint64_t sortKey = 0;
+        sortKey |= (static_cast<uint64_t>(sortOrder) + 128) << 56;
+        sortKey |= static_cast<uint64_t>(materialId) & 0xFFFFF;
+        return sortKey;
+    }
+
     uint64_t SceneRenderer::makeDepthOnlySortKey(
         BlendMode blendMode,
         bool hasVertexPositionOffset,
@@ -211,6 +263,7 @@ namespace hyp
         uint32_t vertexLayoutId,
         uint32_t geometryId,
         uint32_t sectionIndex,
+        bool doubleSided,
         float distance,
         float maxDistance
     )
@@ -225,16 +278,19 @@ namespace hyp
         sortKey |= (static_cast<uint64_t>(materialId) & 0xFFFFF) << 35;     // 20 bit
         sortKey |= (static_cast<uint64_t>(geometryId) & 0xFFFFF) << 15;     // 20 bit
         sortKey |= (static_cast<uint64_t>(sectionIndex) & 0xF) << 11;       // 4 bit
-        sortKey |= static_cast<uint64_t>((std::min(distance, maxDistance) / maxDistance) * 32767) & 0x7FF; // 11 bit
+        // Shared depth/shadow pipelines for static opaque meshes still differ by culling state;
+        // keep compatible items adjacent before the distance tie-breaker.
+        sortKey |= static_cast<uint64_t>(isStaticOpaque && doubleSided ? 1 : 0) << 10; // 1 bit
+        sortKey |= static_cast<uint64_t>((std::min(distance, maxDistance) / maxDistance) * 1023.0f) & 0x3FF; // 10 bit
         return sortKey;
     }
 
-    void SceneRenderer::cull(const SceneProxy& scene, const SceneView& sceneView, RenderData& renderData)
+    void SceneRenderer::cull(const SceneProxy& scene, const SceneView& sceneView, RenderData& renderData, const VisualizationMask& visualizationMask)
     {
         auto& renderTagRegistry = mRendererContext.getRenderBackend().getRenderTagRegistry();
         uint32_t viewMask = sceneView.getRenderMask();
-        const Frustumd& frustum = sceneView.getFrustum();
-        auto cullDrawable = [&](const DrawableProxy* drawableProxy)
+        const CullingFrustum& frustum = sceneView.getFrustum();
+        auto cullDrawable = [&](const DrawableProxy* drawableProxy, bool screenSizeCullable)
         {
             uint32_t layerMask = drawableProxy->getLayerMask();
             if (!drawableProxy->isVisible() || !(sceneView.getCullingMask() & layerMask))
@@ -244,6 +300,9 @@ namespace hyp
                 return;
 
             if (!frustum.contains(drawableProxy->getBoundingBox()))
+                return;
+
+            if (screenSizeCullable && sceneView.isScreenSizeCulled(drawableProxy->getBoundingSphere()))
                 return;
 
             uint32_t drawableMask = drawableProxy->getRenderMask();
@@ -262,14 +321,17 @@ namespace hyp
                 const bool inOpaque = combinedMask & renderTagRegistry.getBuiltinOpaqueMask();
                 const bool inTranslucent = !inOpaque && (combinedMask & renderTagRegistry.getBuiltinTranslucentMask());
                 const bool inShadowDepth = combinedMask & renderTagRegistry.getBuiltinShadowDepthMask();
-                if (!inPreDepth && !inOpaque && !inTranslucent && !inShadowDepth)
+                const bool inDecal = combinedMask & renderTagRegistry.getBuiltinDecalMask();
+                if (!inPreDepth && !inOpaque && !inTranslucent && !inShadowDepth && !inDecal)
                     continue;
 
                 const uint32_t itemIndex = static_cast<uint32_t>(renderData.drawItems->size());
                 renderData.drawItems->push_back(drawItem);
 
-                BlendMode blendMode = drawItem.material->getAttributes().blendMode;
-                bool hasVertexPositionOffset = drawItem.material->getAttributes().hasVertexPositionOffset;
+                const auto& attributes = drawItem.material->getAttributes();
+                BlendMode blendMode = attributes.blendMode;
+                bool hasVertexPositionOffset = attributes.hasVertexPositionOffset;
+                bool doubleSided = attributes.doubleSided;
                 uint32_t materialId = drawItem.material->getId();
                 uint32_t vertexLayoutId = drawItem.getVertexLayout().getId();
                 VertexLayoutType vertexLayoutType = drawItem.getVertexLayout().getType();
@@ -280,13 +342,13 @@ namespace hyp
 
                 if (inPreDepth)
                 {
-                    uint64_t preDepthSortKey = makeDepthOnlySortKey(blendMode, hasVertexPositionOffset, vertexLayoutType, materialId, vertexLayoutId, geometryId, sectionIndex, distanceSqr, kMaxDistanceSqr);
+                    uint64_t preDepthSortKey = makeDepthOnlySortKey(blendMode, hasVertexPositionOffset, vertexLayoutType, materialId, vertexLayoutId, geometryId, sectionIndex, doubleSided, distanceSqr, kMaxDistanceSqr);
                     renderData.preDepthBucket->push_back({ preDepthSortKey, itemIndex });
                 }
 
                 if (inOpaque)
                 {
-                    uint64_t opaqueSortKey = makeOpaqueSortKey(materialId, vertexLayoutId, geometryId, sectionIndex, distanceSqr, kMaxDistanceSqr);
+                    uint64_t opaqueSortKey = makeOpaqueSortKey(materialId, vertexLayoutId, geometryId, sectionIndex, drawItem.receiveDecals, distanceSqr, kMaxDistanceSqr);
                     renderData.opaqueBucket->push_back({ opaqueSortKey, itemIndex });
                 }
                 else if (inTranslucent)
@@ -297,17 +359,31 @@ namespace hyp
 
                 if (inShadowDepth)
                 {
-                    uint64_t shadowDepthSortKey = makeDepthOnlySortKey(blendMode, hasVertexPositionOffset, vertexLayoutType, materialId, vertexLayoutId, geometryId, sectionIndex, distanceSqr, kMaxDistanceSqr);
+                    uint64_t shadowDepthSortKey = makeDepthOnlySortKey(blendMode, hasVertexPositionOffset, vertexLayoutType, materialId, vertexLayoutId, geometryId, sectionIndex, doubleSided, distanceSqr, kMaxDistanceSqr);
                     renderData.shadowDepthBucket->push_back({ shadowDepthSortKey, itemIndex });
+                }
+
+                if (inDecal)
+                {
+                    uint64_t decalSortKey = makeDecalSortKey(sortOrder, materialId);
+                    renderData.decalBucket->push_back({ decalSortKey, itemIndex });
                 }
             }
         };
 
-        for (MeshRenderProxy* meshRenderProxy : scene.getMeshRenderProxies())
-            cullDrawable(meshRenderProxy);
+        scene.forEachMeshRenderProxy([&](MeshRenderProxy* meshRenderProxy)
+        {
+            cullDrawable(meshRenderProxy, true);
+        });
 
         for (QuadRenderProxy* quadRenderProxy : scene.getQuadRenderProxies())
-            cullDrawable(quadRenderProxy);
+            cullDrawable(quadRenderProxy, false);
+
+        for (DecalRenderProxy* decalRenderProxy : scene.getDecalRenderProxies())
+            cullDrawable(decalRenderProxy, false);
+
+        for (GlobeRenderProxy* globeRenderProxy : scene.getGlobeRenderProxies())
+            cullDrawable(globeRenderProxy, false);
 
         for (LocalLightProxy* localLightProxy : scene.getLocalLightProxies())
         {
@@ -321,6 +397,9 @@ namespace hyp
             }
         }
 
+        if (visualizationMask.any())
+            cullVisualization(scene, sceneView, renderData, visualizationMask);
+
         if (!renderData.preDepthBucket->empty())
             std::sort(renderData.preDepthBucket->begin(), renderData.preDepthBucket->end());
 
@@ -333,32 +412,127 @@ namespace hyp
         if (!renderData.shadowDepthBucket->empty())
             std::sort(renderData.shadowDepthBucket->begin(), renderData.shadowDepthBucket->end());
 
+        if (!renderData.decalBucket->empty())
+            std::sort(renderData.decalBucket->begin(), renderData.decalBucket->end());
+
         buildDrawBatches(*renderData.drawItems, *renderData.opaqueBucket, *renderData.opaqueBatches);
-        buildDrawBatches(*renderData.drawItems, *renderData.shadowDepthBucket, *renderData.shadowDepthBatches);
+        buildDrawBatches(*renderData.drawItems, *renderData.shadowDepthBucket, *renderData.shadowDepthBatches, true);
+        buildDrawBatches(*renderData.drawItems, *renderData.decalBucket, *renderData.decalBatches);
     }
 
-    void SceneRenderer::buildDrawBatches(const DrawItemList& drawItems, const DrawItemBucket& bucket, DrawBatchList& outBatchList)
+    namespace
+    {
+        // 图标是恒定像素大小, 包围球按到相机的距离比例放宽, 避免图标中心刚出视锥边缘就被整个剔除
+        constexpr double kVisualizationIconBoundsPaddingPerDistance = 0.05;
+
+        template <typename Item, typename Place>
+        void appendPlacedVisualization(const std::vector<Item>& source, std::vector<Item>& destination, Place&& place)
+        {
+            destination.reserve(destination.size() + source.size());
+            for (const Item& item : source)
+            {
+                Item placed = item;
+                place(placed);
+                destination.push_back(std::move(placed));
+            }
+        }
+    }
+
+    void SceneRenderer::cullVisualization(const SceneProxy& scene, const SceneView& sceneView, RenderData& renderData, const VisualizationMask& visualizationMask)
+    {
+        const CullingFrustum& frustum = sceneView.getFrustum();
+        const double3& cameraOrigin = sceneView.getCameraOrigin();
+        VisualizationItems& items = *renderData.visualizationItems;
+
+        for (const VisualizationProxy* proxy : scene.getVisualizationProxies())
+        {
+            if (!proxy->isVisible())
+                continue;
+
+            double distance = Math::length(proxy->getWorldBoundsCenter() - cameraOrigin);
+            double radius = proxy->getWorldBoundsRadius() + distance * kVisualizationIconBoundsPaddingPerDistance;
+            if (!frustum.contains(Sphered(proxy->getWorldBoundsCenter(), radius)))
+                continue;
+
+            const double4x4& world = proxy->getWorldMatrix();
+
+            auto appendIcon = [&](VisualizationIcon icon, const Guid& owner)
+            {
+                icon.position = double3(world * double4(icon.position, 1.0));
+                icon.owner = owner;
+                items.icons.push_back(icon);
+            };
+
+            const VisualizationSlot* representative = proxy->getRepresentative(visualizationMask);
+            if (representative && !representative->hasOwnVisual)
+                appendIcon(representative->icon, representative->component);
+
+            for (const VisualizationSlot& slot : proxy->getSlots())
+            {
+                if (!visualizationMask.test(slot.visualizerIndex) || slot.detailItems.empty())
+                    continue;
+
+                const VisualizationItems& source = slot.detailItems;
+
+                appendPlacedVisualization(source.points, items.points, [&](VisualizationPoint& point)
+                {
+                    point.position = double3(world * double4(point.position, 1.0));
+                    point.owner = slot.component;
+                });
+
+                appendPlacedVisualization(source.lines, items.lines, [&](VisualizationLine& line)
+                {
+                    line.start = double3(world * double4(line.start, 1.0));
+                    line.end = double3(world * double4(line.end, 1.0));
+                    line.owner = slot.component;
+                });
+
+                auto placeTransform = [&](auto& item)
+                {
+                    item.transform = world * item.transform;
+                    item.owner = slot.component;
+                };
+                appendPlacedVisualization(source.wireframeBoxes, items.wireframeBoxes, placeTransform);
+                appendPlacedVisualization(source.wireframeSpheres, items.wireframeSpheres, placeTransform);
+                appendPlacedVisualization(source.wireframeCapsules, items.wireframeCapsules, placeTransform);
+                appendPlacedVisualization(source.wireframeCylinders, items.wireframeCylinders, placeTransform);
+                appendPlacedVisualization(source.wireframeSphericalCones, items.wireframeSphericalCones, placeTransform);
+                appendPlacedVisualization(source.wireframeGeometries, items.wireframeGeometries, placeTransform);
+            }
+        }
+    }
+
+    void SceneRenderer::buildDrawBatches(const DrawItemList& drawItems, const DrawItemBucket& bucket, DrawBatchList& outBatchList, bool geometryOnly)
     {
         outBatchList.batches.reserve(bucket.size());
-        outBatchList.instanceIndices.reserve(bucket.size());
+        outBatchList.instanceIndices.reserve(bucket.size() * 2);
 
         const DrawItem* prevDrawItem = nullptr;
         for (const DrawItemEntry& entry : bucket)
         {
             const DrawItem& drawItem = drawItems[entry.itemIndex];
 
-            bool canInstance = prevDrawItem &&
-                (drawItem.material == prevDrawItem->material) &&
+            bool materialsCompatible = prevDrawItem && drawItem.material == prevDrawItem->material;
+            if (prevDrawItem && !materialsCompatible && geometryOnly && drawItem.vertexLayout.getType() == VertexLayoutType::Static_Mesh)
+            {
+                const auto attributes = drawItem.material->getAttributes();
+                const auto prevAttributes = prevDrawItem->material->getAttributes();
+                materialsCompatible = attributes.blendMode == BlendMode::Opaque && !attributes.hasVertexPositionOffset &&
+                    prevAttributes.blendMode == BlendMode::Opaque && !prevAttributes.hasVertexPositionOffset &&
+                    attributes.doubleSided == prevAttributes.doubleSided;
+            }
+            bool canInstance = prevDrawItem && materialsCompatible &&
                 drawItem.hasSameGeometry(*prevDrawItem) &&
-                (drawItem.sectionIndex == prevDrawItem->sectionIndex);
+                (drawItem.sectionIndex == prevDrawItem->sectionIndex) &&
+                (geometryOnly || drawItem.receiveDecals == prevDrawItem->receiveDecals);
             if (!canInstance)
             {
-                outBatchList.batches.push_back(DrawBatch{ entry.itemIndex, 0, static_cast<uint32_t>(outBatchList.instanceIndices.size()) });
+                outBatchList.batches.push_back(DrawBatch{ entry.itemIndex, 0, static_cast<uint32_t>(outBatchList.instanceIndices.size() / 2) });
                 prevDrawItem = &drawItem;
             }
 
-            outBatchList.batches.back().instanceCount++;
-            outBatchList.instanceIndices.push_back(drawItem.instanceIndex);
+            outBatchList.batches.back().instanceCount += drawItem.getInstanceCount();
+            drawItem.appendInstanceWords(outBatchList.instanceIndices);
         }
     }
 

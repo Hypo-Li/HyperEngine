@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Physics/PhysicsLayer.h"
 #include "Texture/SampleState.h"
 
@@ -15,7 +16,7 @@ namespace hyp
     // 引擎启动时用到的各个目录/窗口参数, 从可执行文件所在目录下的 config.json 读取; 文件不存在、
     // 或某个字段缺失时, 对应值退回到默认值(目录退回到可执行文件所在目录下的默认相对路径),
     // 保证不带 config.json 也能直接运行(比如把整个输出目录拷到别的机器上, 不带任何配置文件)。
-    class Config
+    class HYP_API Config
     {
     public:
         Config();

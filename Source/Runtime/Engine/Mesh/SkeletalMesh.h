@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "Mesh.h"
 #include "../Skeleton/Skeleton.h"
 
@@ -6,7 +7,7 @@ namespace hyp
 {
     // 不带 DistanceFieldData/CardData/MeshShapeProxy: 那些数据假设形状固定不变, 对姿势会变化的
     // 骨架网格不成立
-    class SkeletalMesh : public Mesh
+    class HYP_API SkeletalMesh : public Mesh
     {
         REFLECT_CLASS(SkeletalMesh)
     public:
@@ -14,7 +15,7 @@ namespace hyp
 
         Skeleton* getSkeleton() const noexcept
         {
-            return mSkeleton.get();
+            return mSkeleton;
         }
 
         void setSkeleton(Skeleton* skeleton) noexcept
@@ -23,8 +24,8 @@ namespace hyp
         }
 
     private:
-        TRef<Skeleton> mSkeleton;
+        Skeleton* mSkeleton = nullptr;
     };
 
-    template <> Type* Reflection::createType<SkeletalMesh>();
+    template <> HYP_API Type* Reflection::createType<SkeletalMesh>();
 }

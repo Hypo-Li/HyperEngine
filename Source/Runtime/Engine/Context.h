@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <cassert>
 
 namespace hyp
@@ -11,8 +12,9 @@ namespace hyp
     class RenderTagRegistry;
     class Config;
     class PhysicsSystem;
+    class VideoSystem;
 
-    class Context
+    class HYP_API Context
     {
         friend class Engine;
     public:
@@ -63,6 +65,12 @@ namespace hyp
         {
             assert(mPhysicsSystem);
             return *mPhysicsSystem;
+        }
+
+        VideoSystem& getVideoSystem() const noexcept
+        {
+            assert(mVideoSystem);
+            return *mVideoSystem;
         }
 
         enum class Environment
@@ -124,6 +132,11 @@ namespace hyp
             mPhysicsSystem = physicsSystem;
         }
 
+        void setVideoSystem(VideoSystem* videoSystem)
+        {
+            mVideoSystem = videoSystem;
+        }
+
     private:
         InputSystem* mInputSystem = nullptr;
         RenderFrontend* mRenderFrontend = nullptr;
@@ -132,6 +145,7 @@ namespace hyp
         RenderTagRegistry* mRenderTagRegistry = nullptr;
         Config* mConfig = nullptr;
         PhysicsSystem* mPhysicsSystem = nullptr;
+        VideoSystem* mVideoSystem = nullptr;
         Environment mEnvironment = Environment::Standalone;
     };
 }

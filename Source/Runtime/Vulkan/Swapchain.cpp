@@ -165,7 +165,7 @@ namespace hyp::vk
         case VK_FORMAT_R8G8B8A8_SRGB:
             return rhi::TextureFormat::RGBA8_SRGB;
         case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
-            return rhi::TextureFormat::A2BGR10_UNORM_PACK32;
+            return rhi::TextureFormat::RGB10A2_UNORM;
         case VK_FORMAT_R16G16B16A16_SFLOAT:
             return rhi::TextureFormat::RGBA16_SFLOAT;
         default:
@@ -364,7 +364,7 @@ namespace hyp::vk
                 rhi::MemoryType::Gpu_Only,
                 swapchainImages[i]
             );
-            mSwapchainTextureViews[i] = TRef<TextureView>(
+            mSwapchainTextureViews[i] = TRefCountPtr<TextureView>(
                 static_cast<TextureView*>(mSwapchainTextures[i]->createView(swapchainTextureViewDesc).get())
             );
         }

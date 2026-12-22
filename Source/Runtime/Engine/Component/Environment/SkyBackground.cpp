@@ -3,8 +3,8 @@
 #include "../../Framework/Scene.h"
 
 #include <RenderBase/RenderFrontend.h>
-#include <Renderer/SceneProxy.h>
-#include <Renderer/SkyBackgroundProxy.h>
+#include <Renderer/Proxy/SceneProxy.h>
+#include <Renderer/Proxy/Environment/SkyBackgroundProxy.h>
 
 namespace hyp
 {
@@ -36,7 +36,7 @@ namespace hyp
             proxyHandle = mProxyHandle,
             materialHandle,
             intensity = mIntensity,
-            visible = getEntity()->isVisible()](FrameContext& context)
+            visible = getEntity()->isEffectivelyVisible()](FrameContext& context)
             {
                 auto& proxyManager = context.getProxyManager();
                 SceneProxy* sceneProxy = proxyManager.getProxy(sceneProxyHandle);
@@ -122,8 +122,8 @@ namespace hyp
     {
         auto c = new TClass<SkyBackground, Component>("SkyBackground");
         c->setDisplayName("Sky Background");
-        c->addProperty("Material", &SkyBackground::mMaterial);
-        c->addProperty("Intensity", &SkyBackground::mIntensity);
+        c->addProperty("Material", &SkyBackground::mMaterial)->addAttribute(attr::AssetPicker{})->setCustomSetter(&SkyBackground::setMaterial);
+        c->addProperty("Intensity", &SkyBackground::mIntensity)->setCustomSetter(&SkyBackground::setIntensity)->addAttribute(attr::Range{ 0.0f, 100.0f, 0.05f });
         return c;
     }
 }

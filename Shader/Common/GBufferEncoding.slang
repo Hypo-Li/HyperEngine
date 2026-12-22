@@ -17,21 +17,17 @@ float3 octDecode(float2 f)
     return normalize(n);
 }
 
-// ---- GBufferA.r: 世界空间法线, oct 编码, 16 bit/分量, 整个装进一个 uint32 ----
-uint encodeGBufferNormal(float3 worldNormal)
+// ---- GBufferA (RGB10A2_UNORM): 世界空间法线 xyz * 0.5 + 0.5, 线性编码以便硬件 alpha 混合 ----
+float4 encodeGBufferNormal(float3 worldNormal)
 {
-    float2 oct = octEncode(worldNormal);
-    uint x16 = uint(round(oct.x * 65535.0));
-    uint y16 = uint(round(oct.y * 65535.0));
-    return (x16 << 16) | y16;
+    return float4(worldNormal * 0.5 + 0.5, 0.0);
 }
-float3 decodeGBufferNormal(uint r)
+float3 decodeGBufferNormal(float4 encoded)
 {
-    float2 oct = float2(r >> 16, r & 0xFFFFu) / 65535.0;
-    return octDecode(oct);
+    return normalize(encoded.xyz * 2.0 - 1.0);
 }
 
-// ---- GBufferA.g: 各向异性切线方向(oct, 12 bit/分量)+ 强度(8 bit), 整个装进一个 uint32 ----
+// ---- GBufferE (R32_UINT): 各向异性切线方向(oct, 12 bit/分量)+ 强度(8 bit), 整个装进一个 uint32 ----
 // 32 bit 布局: [octX(12) | octY(12) | strength(8)]
 // 强度存的是无符号量(0..1), 符号在编码时被主动折进方向——anisotropy 取负等价于把切线方向转
 // 90°(叉乘法线得到副切线方向), 这是精确的数学恒等(D_GGXaniso/Vis_SmithJointAniso 在同时
@@ -79,27 +75,23 @@ void unpackShadingModelByte(float encoded, out ShadingModel shadingModel, out bo
     hasAnisotropy = (packed & 0x10u) != 0u;
 }
 
-// ---- GBufferD.zw: 清漆法线相对 GBufferA 基础法线的偏差 ----
-// 基础法线和清漆法线各自独立 oct 编码, 存两组 2D oct 坐标的差, 缩放+偏移打进 [0,1]。解码时
-// 基础法线已经从 gbufferA.r 解出来了, 现算一次 octEncode(baseNormalWS) 就能反解出清漆法线的
-// oct 坐标——全程只在 2D oct 坐标空间里做加减, 不需要任何 3D 切线基, 光照 pass 没有稳定切线
-// 可用这个问题天然不存在。
+// ---- GBufferD.zw: 基础法线相对 GBufferA 清漆法线的偏差 ----
+// 清漆像素的 GBufferA 存清漆法线, 基础法线以 2D oct 坐标差的形式存在这里。
 // bias 用 128/255 而不是理想的 0.5——GBufferD 是 RGBA8_UNORM, 0.5 卡在 127.5/255 两格正中间会被舍入, decode 端仍用 0.5 相减就会在 delta≈0 时引入误差, 128/255 是精确格点, 能保证 delta=0 时无损往返
 static const float2 kClearCoatDeltaBias = float2(128.0 / 255.0, 128.0 / 255.0);
 static const float kClearCoatDeltaScale = 0.5;
 
-float2 encodeClearCoatNormalDelta(float3 clearCoatNormalWS, float3 baseNormalWS)
+float2 encodeBaseNormalDelta(float3 baseNormalWS, float3 clearCoatNormalWS)
 {
     float2 oct1 = octEncode(baseNormalWS);
     float2 oct2 = octEncode(clearCoatNormalWS);
     return (oct1 - oct2) * kClearCoatDeltaScale + kClearCoatDeltaBias;
 }
-float3 decodeClearCoatNormalDelta(float2 zw, float3 baseNormalWS)
+float3 decodeBaseNormalDelta(float2 zw, float3 clearCoatNormalWS)
 {
-    float2 oct1 = octEncode(baseNormalWS);
+    float2 oct2 = octEncode(clearCoatNormalWS);
     float2 delta = (zw - kClearCoatDeltaBias) / kClearCoatDeltaScale;
-    float2 oct2 = oct1 - delta;
-    return octDecode(oct2);
+    return octDecode(oct2 + delta);
 }
 
 // 清漆层假设 IOR=1.5, 把基础层的 F0 从"空气→基础层"重新映射成"空气→清漆(1.5)→基础层"这个

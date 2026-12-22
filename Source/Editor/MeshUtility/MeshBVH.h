@@ -42,7 +42,7 @@ namespace hyp::ed
         virtual std::optional<NearestPointHit> queryNearestPoint(const hyp::float3& point, float maxRadius) const = 0;
     };
 
-    // 从 mesh 的第 lodLevel 级 LOD 几何构建 BVH。MDF 和 Mesh Card 烘焙都需要对同一份
+    // 从 mesh 的第 lodLevel 级源 LOD 几何构建 BVH。MDF 和 Mesh Card 烘焙都需要对同一份
     // 几何求交, 分别各自建一次是纯浪费(网格三角形数量多的时候这步不便宜)——需要同时
     // 烘两者时, 建一份 MeshBVH 传给两个函数共用即可:
     //

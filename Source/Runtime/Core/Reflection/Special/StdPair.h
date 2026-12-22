@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include "../Special.h"
 
 namespace hyp
@@ -9,7 +10,7 @@ namespace hyp
         using type2 = T2;
     };
 
-    class StdPair : public Special
+    class HYP_TYPE_API StdPair : public Special
     {
     public:
         virtual Type* getFirstType() const = 0;
@@ -20,6 +21,13 @@ namespace hyp
         virtual const void* getFirstPtr(const void* instance) const = 0;
         virtual void* getSecondPtr(void* instance) const = 0;
         virtual const void* getSecondPtr(const void* instance) const = 0;
+        virtual bool hasObjectReferences() const override
+        {
+            Type* firstType = getFirstType();
+            Type* secondType = getSecondType();
+            return firstType->getKind() == Type::Kind::Class || firstType->hasObjectReferences() ||
+                secondType->getKind() == Type::Kind::Class || secondType->hasObjectReferences();
+        }
 
     protected:
         StdPair(HString name, size_t size) : Special(name, size, Case::StdPair) {}
@@ -28,7 +36,7 @@ namespace hyp
     template <typename T> requires is_instance_of_v<T, std::pair>
     class TStdPair : public StdPair
     {
-        friend class Reflection;
+        friend struct TSpecialReflector<T>;
         using First = container_traits_t1<T>;
         using Second = container_traits_t2<T>;
     public:
@@ -112,5 +120,11 @@ namespace hyp
         }
 
         TStdPair() : StdPair(getName(), sizeof(std::pair<First, Second>)) {}
+    };
+
+    template <typename T> requires is_instance_of_v<T, std::pair>
+    struct TSpecialReflector<T>
+    {
+        static Type* create() { return new TStdPair<T>; }
     };
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <array>
 
 #include "Vector.h"
@@ -181,7 +182,7 @@ namespace hyp
     };
 
     using Boxf = TBox<float>;
-    template <> Type* Reflection::createType<Boxf>();
+    template <> HYP_API Type* Reflection::createType<Boxf>();
     using Boxd = TBox<double>;
-    template <> Type* Reflection::createType<Boxd>();
+    template <> HYP_API Type* Reflection::createType<Boxd>();
 }

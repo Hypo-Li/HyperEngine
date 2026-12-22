@@ -27,9 +27,7 @@ namespace hyp::ed
 
         void registerFactory(Class* componentClass, Factory factory);
 
-        // 按 component.getClass() 精确匹配; 没有为这个具体 Class 注册过面板就返回
-        // DefaultComponentPanel, 不会沿着基类链往上找——基类面板通常画不出派生类
-        // 新增的字段, 与其展示一个看似能用实则字段缺失的面板, 不如老实显示"无自定义面板"。
+        // 按 component.getClass() 精确匹配, 没有注册过的 Class 用 ReflectedComponentPanel, 不沿基类链查找。
         //
         // undoStack/iconProvider/assetBrowser 不经过各个 PanelT 自己的构造函数传入(那样每个
         // 面板都要重复声明、转发这几个参数), 而是构造完成后通过

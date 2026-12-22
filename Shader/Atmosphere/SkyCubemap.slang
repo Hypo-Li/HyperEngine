@@ -46,15 +46,17 @@ void ComputeMain(uint3 globalID : SV_DispatchThreadID)
 
     float3 background = PC.hasBackground != 0 ? SkyCubemapImage[globalID].rgb : float3(0.0);
 
+    float worldDirScaleFactor;
+    float3 worldDirScaled = scaleWorldDir(Atmosphere, worldDir, worldDirScaleFactor);
     float3 worldPos = getWorldPos(Atmosphere, PC.captureOrigin);
-    bool intersectGround = rayIntersectSphere(worldPos, worldDir, float4(0, 0, 0, Atmosphere.bottomRadiusKm)) >= 0.0;
-    if (!moveToTopAtmosphere(Atmosphere, worldPos, worldDir))
+    bool intersectGround = rayIntersectSphere(worldPos, worldDirScaled, float4(0, 0, 0, Atmosphere.bottomRadiusKm)) >= 0.0;
+    if (!moveToTopAtmosphere(Atmosphere, worldPos, worldDirScaled))
     {
         SkyCubemapImage[globalID] = float4(background, 1.0);
         return;
     }
     float3 lum, fms, trans;
-    rayMarchAtmosphere(Atmosphere, LutSampler, TransmittanceLutTexture, MultiScatteringLutTexture, worldPos, worldDir, Atmosphere.sun0Direction, 0.3, 30.0, 9000000.0, lum, fms, trans);
+    rayMarchAtmosphere(Atmosphere, LutSampler, TransmittanceLutTexture, MultiScatteringLutTexture, worldPos, worldDirScaled, Atmosphere.sun0Direction, 0.3, 30.0, 9000000.0, lum, fms, trans);
     float transmittance = intersectGround ? 0.0 : dot(trans, float3(1.0 / 3.0));
     SkyCubemapImage[globalID] = float4(background * transmittance + lum, 1.0);
 }

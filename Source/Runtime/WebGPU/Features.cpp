@@ -43,9 +43,11 @@ namespace hyp::wgpu
         features.shaderFloat16 = hasFeature(supportedFeatures, WGPUFeatureName_ShaderF16);
         features.shaderFloat64 = false;
         features.shaderAtomics = true;
+        features.shaderBufferInt64Atomics = false;
         features.shaderFloatAtomics = false;
         features.subgroup = hasFeature(supportedFeatures, WGPUFeatureName_Subgroups);
         features.computeShaderDerivatives = false;
+        features.primitiveId = hasFeature(supportedFeatures, WGPUFeatureName_PrimitiveIndex);
 
         features.depth32FloatStencil8 = hasFeature(supportedFeatures, WGPUFeatureName_Depth32FloatStencil8);
         features.textureCompressionBC = hasFeature(supportedFeatures, WGPUFeatureName_TextureCompressionBC);
@@ -54,9 +56,12 @@ namespace hyp::wgpu
 
         features.indirectFirstInstance = hasFeature(supportedFeatures, WGPUFeatureName_IndirectFirstInstance);
 
+        features.timestampQuery = hasFeature(supportedFeatures, WGPUFeatureName_TimestampQuery);
+
         features.bindless = false;
         features.rayTracing = false;
         features.variableRateShading = false;
+        features.meshShader = false;
 
         wgpuFeatures.immediateAddressSpace = hasWGSLLanguageFeature(supportedWGSLLanguageFeatures, WGPUWGSLLanguageFeatureName_ImmediateAddressSpace);
         wgpuFeatures.textureFormatsTier1 =
@@ -64,7 +69,7 @@ namespace hyp::wgpu
             hasWGSLLanguageFeature(supportedWGSLLanguageFeatures, WGPUWGSLLanguageFeatureName_TextureFormatsTier1);
         wgpuFeatures.textureFormatsTier2 = hasFeature(supportedFeatures, WGPUFeatureName_TextureFormatsTier2);
         wgpuFeatures.float32Filterable = hasFeature(supportedFeatures, WGPUFeatureName_Float32Filterable);
-        wgpuFeatures.primitiveIndex = hasFeature(supportedFeatures, WGPUFeatureName_PrimitiveIndex);
+        wgpuFeatures.textureCompressionBCSliced3D = hasFeature(supportedFeatures, WGPUFeatureName_TextureCompressionBCSliced3D);
 
         wgpuSupportedWGSLLanguageFeaturesFreeMembers(supportedWGSLLanguageFeatures);
         wgpuSupportedFeaturesFreeMembers(supportedFeatures);
@@ -93,7 +98,7 @@ namespace hyp::wgpu
         result.textureFormatsTier1 = resolve("textureFormatsTier1", supported.textureFormatsTier1, requirements.textureFormatsTier1);
         result.textureFormatsTier2 = resolve("textureFormatsTier2", supported.textureFormatsTier2, requirements.textureFormatsTier2);
         result.float32Filterable = resolve("float32Filterable", supported.float32Filterable, requirements.float32Filterable);
-        result.primitiveIndex = resolve("primitiveIndex", supported.primitiveIndex, requirements.primitiveIndex);
+        result.textureCompressionBCSliced3D = resolve("textureCompressionBCSliced3D", supported.textureCompressionBCSliced3D, requirements.textureCompressionBCSliced3D);
         return result;
     }
 
@@ -112,8 +117,8 @@ namespace hyp::wgpu
             requiredFeatures.push_back(WGPUFeatureName_TextureFormatsTier2);
         if (wgpuFeatures.float32Filterable)
             requiredFeatures.push_back(WGPUFeatureName_Float32Filterable);
-        if (wgpuFeatures.primitiveIndex)
-            requiredFeatures.push_back(WGPUFeatureName_PrimitiveIndex);
+        if (wgpuFeatures.textureCompressionBCSliced3D)
+            requiredFeatures.push_back(WGPUFeatureName_TextureCompressionBCSliced3D);
 
         if (features.dualSourceBlend)
             requiredFeatures.push_back(WGPUFeatureName_DualSourceBlending);
@@ -123,6 +128,8 @@ namespace hyp::wgpu
             requiredFeatures.push_back(WGPUFeatureName_ShaderF16);
         if (features.subgroup)
             requiredFeatures.push_back(WGPUFeatureName_Subgroups);
+        if (features.primitiveId)
+            requiredFeatures.push_back(WGPUFeatureName_PrimitiveIndex);
 
         if (features.depth32FloatStencil8)
             requiredFeatures.push_back(WGPUFeatureName_Depth32FloatStencil8);
@@ -135,6 +142,9 @@ namespace hyp::wgpu
 
         if (features.indirectFirstInstance)
             requiredFeatures.push_back(WGPUFeatureName_IndirectFirstInstance);
+
+        if (features.timestampQuery)
+            requiredFeatures.push_back(WGPUFeatureName_TimestampQuery);
 
         return requiredFeatures;
     }

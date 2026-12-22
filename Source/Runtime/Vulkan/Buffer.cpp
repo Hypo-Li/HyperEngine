@@ -7,7 +7,7 @@ namespace hyp::vk
         VkBufferUsageFlags result = 0;
         if (enumHasAnyFlags(usage, rhi::BufferUsage::Transfer_Src))
             result |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        if (enumHasAnyFlags(usage, rhi::BufferUsage::Transfer_Dst))
+        if (enumHasAnyFlags(usage, rhi::BufferUsage::Transfer_Dst | rhi::BufferUsage::Query_Resolve))
             result |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         if (enumHasAnyFlags(usage, rhi::BufferUsage::Uniform))
             result |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;

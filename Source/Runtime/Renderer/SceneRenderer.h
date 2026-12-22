@@ -1,10 +1,11 @@
 #pragma once
-#include "RendererContext.h"
-#include "SceneProxy.h"
+#include <Core/Common/Api.h>
+#include <Renderer/RendererContext.h>
+#include <Renderer/Proxy/SceneProxy.h>
 
 namespace hyp
 {
-    class SceneRenderer
+    class HYP_API SceneRenderer
     {
     public:
         SceneRenderer(RendererContext& rendererContext);
@@ -17,6 +18,7 @@ namespace hyp
             uint32_t vertexLayoutId,
             uint32_t geometryId,
             uint32_t sectionIndex,
+            bool receiveDecals,
             float distance,
             float maxDistance
         );
@@ -28,6 +30,11 @@ namespace hyp
             uint32_t geometryId
         );
 
+        static uint64_t makeDecalSortKey(
+            int8_t sortOrder,
+            uint32_t materialId
+        );
+
         static uint64_t makeDepthOnlySortKey(
             BlendMode blendMode,
             bool hasVertexPositionOffset,
@@ -36,13 +43,16 @@ namespace hyp
             uint32_t vertexLayoutId,
             uint32_t geometryId,
             uint32_t sectionIndex,
+            bool doubleSided,
             float distance,
             float maxDistance
         );
 
-        static void buildDrawBatches(const DrawItemList& drawItems, const DrawItemBucket& bucket, DrawBatchList& outBatchList);
+        static void buildDrawBatches(const DrawItemList& drawItems, const DrawItemBucket& bucket, DrawBatchList& outBatchList, bool geometryOnly = false);
 
-        void cull(const SceneProxy& scene, const SceneView& sceneView, RenderData& renderData);
+        void cull(const SceneProxy& scene, const SceneView& sceneView, RenderData& renderData, const VisualizationMask& visualizationMask);
+
+        static void cullVisualization(const SceneProxy& scene, const SceneView& sceneView, RenderData& renderData, const VisualizationMask& visualizationMask);
 
     private:
         RendererContext& mRendererContext;

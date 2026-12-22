@@ -1,6 +1,7 @@
-#include "Pass.h"
-#include "../FrameContext.h"
-#include "../RenderBackend.h"
+#include <RenderBase/RenderGraph/Pass.h>
+#include <RenderBase/FrameContext.h>
+#include <RenderBase/Profiling/GpuTimer.h>
+#include <RenderBase/RenderBackend.h>
 
 #include <Core/Math/Vector.h>
 
@@ -43,6 +44,12 @@ namespace hyp::rg
         mPass->endPass(mCommandList);
     }
 
+    void ExecuteContext::markGpuTime(HString name) const
+    {
+        if (mGpuTimer)
+            mGpuTimer->mark(mCommandList, name);
+    }
+
     std::span<const rhi::BufferBarrier> ExecuteContext::getPrePassBufferBarriers(uint16_t begin, uint16_t count) const noexcept
     {
         return mRenderGraph.getTransientResources().getPrePassBufferBarriers(begin, count);
@@ -72,6 +79,7 @@ namespace hyp::rg
     void PassBase::preExecute(ExecuteContext& context)
     {
         context.setPass(this);
+        context.markGpuTime(getName());
 
         auto& cmdList = context.getCommandList();
 
@@ -88,7 +96,7 @@ namespace hyp::rg
             { 1.0000f, 0.7020f, 0.0000f, 1.0f }  // Transfer: 琥珀/金
         };
 
-        cmdList.beginDebugGroup(getName().toCString(), kPassColor[static_cast<uint8_t>(mType)]);
+        cmdList.beginDebugGroup(getName(), kPassColor[static_cast<uint8_t>(mType)]);
 
         if (mPreBufferBarrierCount || mPreTextureBarrierCount)
         {

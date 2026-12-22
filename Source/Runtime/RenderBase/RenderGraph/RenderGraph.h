@@ -1,18 +1,19 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <utility>
 #include <optional>
 
-#include "Pass.h"
-#include "Blackboard.h"
+#include <RenderBase/RenderGraph/Pass.h>
+#include <RenderBase/RenderGraph/Blackboard.h>
 
 #include <Core/Memory/Allocator.h>
 
 namespace hyp::rg
 {
-    class RenderGraph
+    class HYP_API RenderGraph
     {
     public:
-        class Builder
+        class HYP_API Builder
         {
             friend class RenderGraph;
         public:
@@ -35,7 +36,7 @@ namespace hyp::rg
             //   - 进入本帧第一个使用该纹理的 pass 之前，调用方必须保证它已经真实处于 defaultState
             //     （首次导入的纹理如果物理初始状态不是 defaultState——比如刚创建、真实布局是
             //     UNDEFINED——调用方要在 render graph 之外先用一次性 barrier 把它转过去，参考
-            //     DefaultResources::ensureCreated 的写法）；
+            //     DefaultResources::ensureUploaded 的写法）；
             //   - 作为回报，render graph 保证在本帧最后一个使用它的 pass 结束后，把它转回
             //     defaultState，这样下一帧的这份承诺才继续成立。
             // 只要某一帧这份承诺没有兑现（真实状态跟声明的 defaultState 对不上），效果是那一帧里
@@ -165,6 +166,10 @@ namespace hyp::rg
             return mHasPresentPass;
         }
 
+        void pushDebugGroup(HString name, float4 color = float4(0.3f, 0.7f, 1.0f, 1.0f));
+
+        void popDebugGroup() noexcept;
+
     private:
         template <typename RESOURCE, typename... Args>
         TResourceHandle<RESOURCE> createResource(Args&&... args)
@@ -194,6 +199,8 @@ namespace hyp::rg
             const bool writeResource = enumHasAnyFlags(accessType, AccessType::Write_Only | AccessType::Stencil_Write_Only);
             
             VirtualResource* resource = mResources[handle.getResourceId()];
+            const bool importedResource = resource->isImported() ||
+                (resource->getType() == ResourceType::SubTexture && static_cast<SubTextureResource*>(resource)->getTextureResource()->isImported());
 
             if (readResource)
             {
@@ -206,8 +213,7 @@ namespace hyp::rg
                 else
                 {
                     // 只有导入的资源才能未写先读
-                    assert(resource->isImported() ||
-                        (resource->getType() == ResourceType::SubTexture && static_cast<SubTextureResource*>(resource)->getTextureResource()->isImported()));
+                    assert(importedResource);
                     newNodeId = static_cast<uint16_t>(mResourceNodes.size());
                     resourceNode = mArena.create<ResourceNode>(mDAG, handle.getResourceId());
                     mResourceNodes.emplace_back(resourceNode);
@@ -218,6 +224,9 @@ namespace hyp::rg
 
             if (writeResource)
             {
+                if (importedResource)
+                    passNode->sideEffect();
+
                 newNodeId = static_cast<uint16_t>(mResourceNodes.size());
                 ++newVersion;
                 uint16_t effectiveResourceId = handle.getResourceId();
@@ -245,6 +254,7 @@ namespace hyp::rg
         {
             PASS<Data, Execute>* pass = mArena.create<PASS<Data, Execute>>(name, flags, mArena, std::forward<Execute>(execute));
             PassNode* passNode = mArena.create<PassNode>(mDAG, pass);
+            passNode->setDebugGroupId(mCurrentDebugGroup);
             mPassNodes.emplace_back(passNode);
             Builder builder(*this, passNode);
             setup(builder, pass->getData());
@@ -305,6 +315,15 @@ namespace hyp::rg
         static rhi::ResourceState inferSingleBufferUsageState(rhi::BufferUsage usageBit, AccessType accessType, PassType passType);
 
     private:
+        struct DebugGroupNode
+        {
+            HString name;
+            float4 color;
+            int32_t parent;
+        };
+
+        void transitionDebugGroup(rhi::CommandList& cmdList, int32_t& activeGroup, int32_t targetGroup) const;
+
         TransientResources& mTransientResources;
         rhi::Swapchain& mSwapchain;
         Arena mArena;
@@ -313,6 +332,29 @@ namespace hyp::rg
         ArenaVector<VirtualResource*> mResources;
         ArenaVector<ResourceNode*> mResourceNodes;
         ArenaVector<PassNode*> mPassNodes;
+        ArenaVector<DebugGroupNode> mDebugGroups;
+        int32_t mCurrentDebugGroup = -1;
         bool mHasPresentPass = false;
+    };
+
+    class ScopedDebugGroup
+    {
+    public:
+        ScopedDebugGroup(RenderGraph& renderGraph, HString name, float4 color = float4(0.3f, 0.7f, 1.0f, 1.0f)) noexcept
+            : mRenderGraph(renderGraph)
+        {
+            mRenderGraph.pushDebugGroup(name, color);
+        }
+
+        ~ScopedDebugGroup()
+        {
+            mRenderGraph.popDebugGroup();
+        }
+
+        ScopedDebugGroup(const ScopedDebugGroup&) = delete;
+        ScopedDebugGroup& operator=(const ScopedDebugGroup&) = delete;
+
+    private:
+        RenderGraph& mRenderGraph;
     };
 }

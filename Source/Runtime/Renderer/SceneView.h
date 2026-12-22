@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/Common/Api.h>
 #include <optional>
 #include <variant>
 
@@ -43,7 +44,7 @@ namespace hyp
     };
 
     class ViewDataManager;
-    class SceneView
+    class HYP_API SceneView
     {
     public:
         SceneView(
@@ -55,6 +56,8 @@ namespace hyp
             float4 viewport,
             HString finalRTName,
             OutputRouting outputRouting,
+            float minScreenRadius = 0.0f,
+            const std::optional<CullingFrustum>& frustumOverride = std::nullopt,
             float2 jitterOffset = float2(0.0f, 0.0f),
             const std::optional<double4x4>& prevViewMatrix = std::nullopt,
             const std::optional<float4x4>& prevProjectionMatrix = std::nullopt,
@@ -62,17 +65,9 @@ namespace hyp
             float prevPreExposure = 1.0f
         );
 
-        SceneView(
-            uint32_t viewId,
-            uint32_t cullingMask,
-            uint32_t renderMask,
-            const double4x4& viewMatrix,
-            const float4x4& projectionMatrix,
-            const Frustumd& cullingFrustum,
-            float4 viewport,
-            HString finalRTName,
-            OutputRouting outputRouting
-        );
+        bool isScreenSizeCulled(const Sphered& bounds) const noexcept;
+
+        ViewData makeViewData() const noexcept;
 
         uint32_t getViewId() const noexcept
         {
@@ -94,7 +89,12 @@ namespace hyp
             return mCameraOrigin;
         }
 
-        const Frustumd& getFrustum() const noexcept
+        float3 getCameraForward() const noexcept
+        {
+            return -float3(mWorldToViewRot[0][2], mWorldToViewRot[1][2], mWorldToViewRot[2][2]);
+        }
+
+        const CullingFrustum& getFrustum() const noexcept
         {
             return mFrustum;
         }
@@ -102,6 +102,16 @@ namespace hyp
         float4 getViewport() const noexcept
         {
             return mViewport;
+        }
+
+        const float3x3& getWorldToViewRotation() const noexcept
+        {
+            return mWorldToViewRot;
+        }
+
+        const float4x4& getViewToClipUnjittered() const noexcept
+        {
+            return mViewToClipUnjittered;
         }
 
         HString getFinalRTName() const noexcept
@@ -114,7 +124,10 @@ namespace hyp
             return mOutputRouting;
         }
 
-        ViewData makeViewData() const noexcept;
+        float2 getJitterOffset() const noexcept
+        {
+            return mJitterOffset;
+        }
 
         float getPreExposure() const noexcept
         {
@@ -129,7 +142,8 @@ namespace hyp
         double3 mCameraOrigin;
         float3x3 mWorldToViewRot;
         float4x4 mProjectionMatrix;
-        Frustumd mFrustum;
+        float4x4 mViewToClipUnjittered;
+        CullingFrustum mFrustum;
 
         float4 mViewport;
         HString mFinalRTName;
@@ -141,7 +155,9 @@ namespace hyp
         float4x4 mPrevProjectionMatrix;
         float mPreExposure;
         float mPrevPreExposure;
-        float4x4 mViewToClip;
+        // 单位距离处的一段世界长度占屏幕较短边的比例
+        float mScreenRadiusScale;
+        float mMinScreenRadiusSquared;
     };
 
     class CameraProxy;
@@ -200,14 +216,14 @@ namespace hyp
         ViewSource mViewSource;
     };
 
-    class ViewDataManager
+    class HYP_API ViewDataManager
     {
     public:
         ViewDataManager(RenderBackend& renderBackend);
 
         ~ViewDataManager() = default;
 
-        static TRef<rhi::BindGroupLayout> createBindGroupLayout(BindGroupLayoutCache& cache);
+        static TRefCountPtr<rhi::BindGroupLayout> createBindGroupLayout(BindGroupLayoutCache& cache);
 
         const rhi::BindGroupLayout& getBindGroupLayout() const noexcept
         {
@@ -247,9 +263,9 @@ namespace hyp
     private:
         RenderBackend& mRenderBackend;
         uint32_t mViewDataAlignedSize = 0;
-        TRef<rhi::Buffer> mViewDataBuffer;
-        TRef<rhi::BindGroupLayout> mBindGroupLayout;
-        TRef<rhi::BindGroup> mBindGroup;
+        TRefCountPtr<rhi::Buffer> mViewDataBuffer;
+        TRefCountPtr<rhi::BindGroupLayout> mBindGroupLayout;
+        TRefCountPtr<rhi::BindGroup> mBindGroup;
         uint32_t mNextViewId = 0;
         std::vector<uint32_t> mFreeViewIds;
         static constexpr uint32_t kMaxViews = 64;

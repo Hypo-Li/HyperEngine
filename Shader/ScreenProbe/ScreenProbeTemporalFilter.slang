@@ -10,7 +10,7 @@
 DepthTexture2D SceneDepth;
 
 [[vk::binding(1, 2)]]
-Texture2D<uint2> GbufferAImage;
+Texture2D<float4> GbufferAImage;
 
 [[vk::binding(2, 2)]]
 Texture2D<float4> GbufferBImage;
@@ -195,7 +195,7 @@ void ComputeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
 
     if (!(any(historyUV < 0.0) || any(historyUV > 1.0)))
     {
-        float3 normalWS = decodeGBufferNormal(GbufferAImage[screenCoord].r);
+        float3 normalWS = decodeGBufferNormal(GbufferAImage[screenCoord]);
         float3 normalVS = mul(normalWS, uViewData.worldToViewRot);
         float linearDepth = screenProbeLinearDepth(deviceZ, uViewData);
         float3 viewPosition = screenProbeViewRayAtUnitDepth(currentPixelUV, uViewData) * linearDepth;

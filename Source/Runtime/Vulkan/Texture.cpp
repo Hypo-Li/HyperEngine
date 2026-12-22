@@ -76,6 +76,14 @@ namespace hyp::vk
             desc.range.layerCount
         };
 
+        VkImageViewUsageCreateInfo viewUsageInfo = {};
+        if (desc.usage != rhi::TextureUsage::None)
+        {
+            viewUsageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO;
+            viewUsageInfo.usage = convertToVkImageUsageFlags(desc.usage);
+            imageViewInfo.pNext = &viewUsageInfo;
+        }
+
         vkCreateImageView(texture.getVkDevice().getHandle(), &imageViewInfo, nullptr, &mImageView);
     }
 
@@ -122,6 +130,9 @@ namespace hyp::vk
         if (desc.type == rhi::TextureType::Texture_Cube)
             imageInfo.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
 
+        if (desc.viewFormat != rhi::TextureFormat::Undefined)
+            imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+
         VmaAllocationCreateInfo allocationInfo = makeVmaAllocationCreateInfo(memoryType);
         vmaCreateImage(device.getAllocator(), &imageInfo, &allocationInfo, &mImage, &mAllocation, nullptr);
     }
@@ -157,7 +168,7 @@ namespace hyp::vk
         }
     }
 
-    TRef<rhi::TextureView> Texture::createViewImpl(const rhi::TextureViewDesc& desc)
+    TRefCountPtr<rhi::TextureView> Texture::createViewImpl(const rhi::TextureViewDesc& desc)
     {
         incViewCount();
         return new TextureView(*this, desc);

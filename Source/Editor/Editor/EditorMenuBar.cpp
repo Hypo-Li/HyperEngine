@@ -1,12 +1,14 @@
 #include "EditorMenuBar.h"
 #include "EditorTabManager.h"
-#include "MainEditorTab.h"
+#include "MainEditor/MainEditorTab.h"
+#include "ShortcutTable.h"
 #include <imgui.h>
 
 namespace hyp::ed
 {
-    EditorMenuBar::EditorMenuBar(EditorTabManager& tabManager) :
-        mTabManager(tabManager)
+    EditorMenuBar::EditorMenuBar(EditorTabManager& tabManager, ShortcutTable& globalShortcuts) :
+        mTabManager(tabManager),
+        mGlobalShortcuts(globalShortcuts)
     {
     }
 
@@ -26,16 +28,10 @@ namespace hyp::ed
 
     void EditorMenuBar::drawFileMenu()
     {
-        if (ImGui::MenuItem("New")) {}
-        if (ImGui::MenuItem("Open..", "Ctrl+O")) {}
-        if (ImGui::BeginMenu("Open Recent"))
-        {
-            if (ImGui::MenuItem("test.syzproj")) {}
-            ImGui::EndMenu();
-        }
-        ImGui::Separator();
-        if (ImGui::MenuItem("Save", "Ctrl+S")) {}
-        if (ImGui::MenuItem("Save As..", "Shift+Ctrl+S")) {}
+        if (ImGui::MenuItem("Save Current Asset", mGlobalShortcuts.getLabel(kShortcutSaveCurrentAsset)))
+            mGlobalShortcuts.invoke(kShortcutSaveCurrentAsset);
+        if (ImGui::MenuItem("Save All", mGlobalShortcuts.getLabel(kShortcutSaveAll)))
+            mGlobalShortcuts.invoke(kShortcutSaveAll);
     }
 
     void EditorMenuBar::drawWindowMenu()

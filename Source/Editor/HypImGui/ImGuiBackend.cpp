@@ -9,6 +9,7 @@
 #include <WebGPU/WgpuFormatUtil.h>
 
 #include <RenderBase/RenderBaseDefines.h>
+#include <Core/Common/LogSystem.h>
 
 #include <backend/imgui_impl_vulkan.h>
 #include <backend/imgui_impl_wgpu.h>
@@ -21,6 +22,38 @@ namespace hyp
 {
     namespace
     {
+        PFN_vkCreateDescriptorSetLayout gVkCreateDescriptorSetLayout = nullptr;
+        PFN_vkCreateShaderModule gVkCreateShaderModule = nullptr;
+        PFN_vkCreateGraphicsPipelines gVkCreateGraphicsPipelines = nullptr;
+        PFN_vkCreatePipelineLayout gVkCreatePipelineLayout = nullptr;
+        PFN_vkDestroyPipeline gVkDestroyPipeline = nullptr;
+        PFN_vkDestroyShaderModule gVkDestroyShaderModule = nullptr;
+        PFN_vkDestroyPipelineLayout gVkDestroyPipelineLayout = nullptr;
+        PFN_vkDestroyDescriptorSetLayout gVkDestroyDescriptorSetLayout = nullptr;
+        PFN_vkCmdBindPipeline gVkCmdBindPipeline = nullptr;
+
+        bool loadImGuiVulkanFunctions(const vk::Device& device)
+        {
+            gVkCreateDescriptorSetLayout = reinterpret_cast<PFN_vkCreateDescriptorSetLayout>(device.getVulkanDeviceProcAddress("vkCreateDescriptorSetLayout"));
+            gVkCreateShaderModule = reinterpret_cast<PFN_vkCreateShaderModule>(device.getVulkanDeviceProcAddress("vkCreateShaderModule"));
+            gVkCreateGraphicsPipelines = reinterpret_cast<PFN_vkCreateGraphicsPipelines>(device.getVulkanDeviceProcAddress("vkCreateGraphicsPipelines"));
+            gVkCreatePipelineLayout = reinterpret_cast<PFN_vkCreatePipelineLayout>(device.getVulkanDeviceProcAddress("vkCreatePipelineLayout"));
+            gVkDestroyPipeline = reinterpret_cast<PFN_vkDestroyPipeline>(device.getVulkanDeviceProcAddress("vkDestroyPipeline"));
+            gVkDestroyShaderModule = reinterpret_cast<PFN_vkDestroyShaderModule>(device.getVulkanDeviceProcAddress("vkDestroyShaderModule"));
+            gVkDestroyPipelineLayout = reinterpret_cast<PFN_vkDestroyPipelineLayout>(device.getVulkanDeviceProcAddress("vkDestroyPipelineLayout"));
+            gVkDestroyDescriptorSetLayout = reinterpret_cast<PFN_vkDestroyDescriptorSetLayout>(device.getVulkanDeviceProcAddress("vkDestroyDescriptorSetLayout"));
+            gVkCmdBindPipeline = reinterpret_cast<PFN_vkCmdBindPipeline>(device.getVulkanDeviceProcAddress("vkCmdBindPipeline"));
+            return gVkCreateDescriptorSetLayout &&
+                gVkCreateShaderModule &&
+                gVkCreateGraphicsPipelines &&
+                gVkCreatePipelineLayout &&
+                gVkDestroyPipeline &&
+                gVkDestroyShaderModule &&
+                gVkDestroyPipelineLayout &&
+                gVkDestroyDescriptorSetLayout &&
+                gVkCmdBindPipeline;
+        }
+
         rhi::Backend gBackend = rhi::Backend::Vulkan;
         bool gAvailable = false;
         // ImGui_ImplVulkan_InitInfo::PipelineInfoMain.PipelineRenderingCreateInfo.
@@ -115,7 +148,7 @@ namespace hyp
             info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
             info.bindingCount = 1;
             info.pBindings = &binding;
-            vkCreateDescriptorSetLayout(device, &info, nullptr, layout);
+            gVkCreateDescriptorSetLayout(device, &info, nullptr, layout);
         }
 
         VkShaderModule createShadedImageShaderModule(VkDevice device, std::span<const uint32_t> spirv)
@@ -125,7 +158,7 @@ namespace hyp
             info.codeSize = spirv.size_bytes();
             info.pCode = spirv.data();
             VkShaderModule module = VK_NULL_HANDLE;
-            vkCreateShaderModule(device, &info, nullptr, &module);
+            gVkCreateShaderModule(device, &info, nullptr, &module);
             return module;
         }
 
@@ -243,7 +276,7 @@ namespace hyp
             }
 
             VkPipeline pipeline = VK_NULL_HANDLE;
-            vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &createInfo, nullptr, &pipeline);
+            gVkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &createInfo, nullptr, &pipeline);
             return pipeline;
         }
 
@@ -274,7 +307,7 @@ namespace hyp
             layoutInfo.pSetLayouts = setLayouts;
             layoutInfo.pushConstantRangeCount = 1;
             layoutInfo.pPushConstantRanges = pushConstants;
-            vkCreatePipelineLayout(device, &layoutInfo, nullptr, &gShadedPipelineLayout);
+            gVkCreatePipelineLayout(device, &layoutInfo, nullptr, &gShadedPipelineLayout);
 
             gShadedVertModule = createShadedImageShaderModule(device, kShadedImageVertSPV);
             gNormalImageFragModule = createShadedImageShaderModule(device, kNormalImageFragSPV);
@@ -300,20 +333,20 @@ namespace hyp
             const auto& vkDevice = static_cast<const vk::Device&>(gRenderBackend->getDevice());
             VkDevice device = vkDevice.getHandle();
 
-            vkDestroyPipeline(device, gNormalImagePipeline, nullptr);
-            vkDestroyShaderModule(device, gNormalImageFragModule, nullptr);
-            vkDestroyPipeline(device, gGrayImagePipeline, nullptr);
-            vkDestroyShaderModule(device, gGrayImageFragModule, nullptr);
-            vkDestroyPipeline(device, gPlainImagePipeline, nullptr);
-            vkDestroyShaderModule(device, gPlainImageFragModule, nullptr);
-            vkDestroyPipeline(device, gSRGBImagePipeline, nullptr);
-            vkDestroyShaderModule(device, gSRGBImageFragModule, nullptr);
-            vkDestroyPipeline(device, gCubeImagePipeline, nullptr);
-            vkDestroyShaderModule(device, gCubeImageFragModule, nullptr);
-            vkDestroyShaderModule(device, gShadedVertModule, nullptr);
-            vkDestroyPipelineLayout(device, gShadedPipelineLayout, nullptr);
-            vkDestroyDescriptorSetLayout(device, gDescriptorSetLayoutSampler, nullptr);
-            vkDestroyDescriptorSetLayout(device, gDescriptorSetLayoutTexture, nullptr);
+            gVkDestroyPipeline(device, gNormalImagePipeline, nullptr);
+            gVkDestroyShaderModule(device, gNormalImageFragModule, nullptr);
+            gVkDestroyPipeline(device, gGrayImagePipeline, nullptr);
+            gVkDestroyShaderModule(device, gGrayImageFragModule, nullptr);
+            gVkDestroyPipeline(device, gPlainImagePipeline, nullptr);
+            gVkDestroyShaderModule(device, gPlainImageFragModule, nullptr);
+            gVkDestroyPipeline(device, gSRGBImagePipeline, nullptr);
+            gVkDestroyShaderModule(device, gSRGBImageFragModule, nullptr);
+            gVkDestroyPipeline(device, gCubeImagePipeline, nullptr);
+            gVkDestroyShaderModule(device, gCubeImageFragModule, nullptr);
+            gVkDestroyShaderModule(device, gShadedVertModule, nullptr);
+            gVkDestroyPipelineLayout(device, gShadedPipelineLayout, nullptr);
+            gVkDestroyDescriptorSetLayout(device, gDescriptorSetLayoutSampler, nullptr);
+            gVkDestroyDescriptorSetLayout(device, gDescriptorSetLayoutTexture, nullptr);
 
             gNormalImagePipeline = VK_NULL_HANDLE;
             gNormalImageFragModule = VK_NULL_HANDLE;
@@ -581,6 +614,17 @@ namespace hyp
         if (gBackend == rhi::Backend::Vulkan)
         {
             const auto& vkDevice = static_cast<const vk::Device&>(renderBackend.getDevice());
+            const bool loaded = ImGui_ImplVulkan_LoadFunctions(vkDevice.getApiVersion(),
+                [](const char* name, void* userData) -> PFN_vkVoidFunction
+                {
+                    return static_cast<const vk::Device*>(userData)->getVulkanInstanceProcAddress(name);
+                }, const_cast<vk::Device*>(&vkDevice));
+            if (!loaded || !loadImGuiVulkanFunctions(vkDevice))
+            {
+                LOG_ERROR("ImGui Vulkan function loading failed");
+                gAvailable = false;
+                return;
+            }
             const bool useDynamicRendering = vkDevice.getVkFeatures().dynamicRendering;
 
             vk::Device::QueueInfo queueInfo = vkDevice.getGraphicsQueueInfo();
@@ -799,7 +843,7 @@ namespace hyp
             // 自己的 pipeline layout 严格一致——多加任何一段 push constant range 都会让 imgui
             // 后续的 vkCmdBindDescriptorSets 被判定跟当前 pipeline layout 不兼容, 连累 set 0/1
             // 一起失效(实测触发过 VUID-vkCmdDrawIndexed-None-08600)。
-            vkCmdBindPipeline(renderState->CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            gVkCmdBindPipeline(renderState->CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         }
         else
         {

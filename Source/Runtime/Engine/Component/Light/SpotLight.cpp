@@ -3,12 +3,20 @@
 #include "../../Context.h"
 
 #include <RenderBase/RenderFrontend.h>
-#include <Renderer/SceneProxy.h>
-#include <Renderer/SpotLightProxy.h>
+#include <Renderer/Proxy/SceneProxy.h>
+#include <Renderer/Proxy/Light/SpotLightProxy.h>
+
+#include <algorithm>
 
 namespace hyp
 {
     REGISTER_CLASS(SpotLight)
+
+    namespace
+    {
+        // 与 SpotLightProxy 内部的锥角上限一致
+        constexpr float kMaxConeAngleDegrees = 88.9f;
+    }
 
     void SpotLight::onRegister()
     {
@@ -27,7 +35,7 @@ namespace hyp
             sourceRadius = mSourceRadius,
             intensity = calculateIntensity(),
             castShadows = isCastShadows(),
-            visible = getEntity()->isVisible(),
+            visible = getEntity()->isEffectivelyVisible(),
             innerConeAngle = mInnerConeAngle,
             outerConeAngle = mOuterConeAngle
             ](FrameContext& context)
@@ -122,6 +130,38 @@ namespace hyp
         );
     }
 
+    void SpotLight::applyAttenuationRadius()
+    {
+        if (!mProxyHandle.isValid())
+            return;
+
+        Context::get().getRenderFrontend().enqueueLambda(
+            [proxyHandle = mProxyHandle,
+            attenuationRadius = mAttenuationRadius](FrameContext& context)
+            {
+                auto& proxyManager = context.getProxyManager();
+                SpotLightProxy* lightProxy = proxyManager.getProxy(proxyHandle);
+                lightProxy->setAttenuationRadius(attenuationRadius);
+            }
+        );
+    }
+
+    void SpotLight::applySourceRadius()
+    {
+        if (!mProxyHandle.isValid())
+            return;
+
+        Context::get().getRenderFrontend().enqueueLambda(
+            [proxyHandle = mProxyHandle,
+            sourceRadius = mSourceRadius](FrameContext& context)
+            {
+                auto& proxyManager = context.getProxyManager();
+                SpotLightProxy* lightProxy = proxyManager.getProxy(proxyHandle);
+                lightProxy->setSourceRadius(sourceRadius);
+            }
+        );
+    }
+
     void SpotLight::onVisibilityChanged(bool visible)
     {
         if (!mProxyHandle.isValid())
@@ -137,13 +177,15 @@ namespace hyp
 
     void SpotLight::setInnerConeAngle(float innerConeAngle)
     {
-        mInnerConeAngle = innerConeAngle;
+        mInnerConeAngle = std::clamp(innerConeAngle, 0.0f, kMaxConeAngleDegrees);
+        mOuterConeAngle = std::max(mOuterConeAngle, mInnerConeAngle);
         applyConeAngles();
     }
 
     void SpotLight::setOuterConeAngle(float outerConeAngle)
     {
-        mOuterConeAngle = outerConeAngle;
+        mOuterConeAngle = std::clamp(outerConeAngle, 0.0f, kMaxConeAngleDegrees);
+        mInnerConeAngle = std::min(mInnerConeAngle, mOuterConeAngle);
         applyConeAngles();
     }
 
@@ -168,8 +210,10 @@ namespace hyp
     {
         auto c = new TClass<SpotLight, LocalLight>("SpotLight");
         c->setDisplayName("Spot Light");
-        c->addProperty("Inner Cone Angle", &SpotLight::mInnerConeAngle);
-        c->addProperty("Outer Cone Angle", &SpotLight::mOuterConeAngle);
+        c->addProperty("Inner Cone Angle", &SpotLight::mInnerConeAngle)->setCustomSetter(&SpotLight::setInnerConeAngle)
+            ->addAttribute(attr::Range{ 0.0f, kMaxConeAngleDegrees, 0.1f })->addAttribute(attr::Affects::members(&SpotLight::mOuterConeAngle));
+        c->addProperty("Outer Cone Angle", &SpotLight::mOuterConeAngle)->setCustomSetter(&SpotLight::setOuterConeAngle)
+            ->addAttribute(attr::Range{ 0.0f, kMaxConeAngleDegrees, 0.1f })->addAttribute(attr::Affects::members(&SpotLight::mInnerConeAngle));
         return c;
     }
 }
